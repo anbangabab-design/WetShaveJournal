@@ -1,5 +1,27 @@
 import Foundation
 
+struct GearIdentity: Hashable {
+    let category: GearCategory
+    let brand: String
+    let name: String
+    let variant: String
+
+    init(category: GearCategory, override: GearOverride) {
+        self.category = category
+        brand = override.brand.lowercased()
+        name = override.name.lowercased()
+        variant = GearCatalogService.variantSignature(category: category, override: override)
+    }
+}
+
+struct GearUse: Identifiable, Equatable {
+    let entryID: String
+    let date: String
+    let ordinal: Int
+
+    var id: String { entryID }
+}
+
 /// 器材聚合衍生快照（与 JournalStore.revision 绑定，单次扫描构建全部分类与品牌分组，消除 SwiftUI 渲染期重复全量扫描）
 struct GearCatalogSnapshot {
     var revision: UInt64
@@ -7,6 +29,16 @@ struct GearCatalogSnapshot {
     var brandGroupsByCategory: [GearCategory: [BrandGroup]]
     var pendingItems: [GearItem]
     var catalogNamesByCategory: [GearCategory: [String]]
+    fileprivate let usageHistoryByItemID: [String: [GearUse]]
+    fileprivate let usageOrdinalsByEntryID: [String: [GearIdentity: Int]]
+
+    func usageHistory(for item: GearItem) -> [GearUse] {
+        usageHistoryByItemID[item.id] ?? []
+    }
+
+    func usageOrdinal(entryID: String, identity: GearIdentity) -> Int? {
+        usageOrdinalsByEntryID[entryID]?[identity]
+    }
 
     func items(for category: GearCategory) -> [GearItem] {
         itemsByCategory[category] ?? []
@@ -21,21 +53,20 @@ struct GearCatalogSnapshot {
         itemsByCategory: [:],
         brandGroupsByCategory: [:],
         pendingItems: [],
-        catalogNamesByCategory: [:]
+        catalogNamesByCategory: [:],
+        usageHistoryByItemID: [:],
+        usageOrdinalsByEntryID: [:]
     )
 }
 
 /// 纯函数器材解析、索引聚合、检索与 CSV 导出服务
 enum GearCatalogService {
     private struct Agg {
-        var brand: String
-        var name: String
-        var model: String
-        var count: Int = 0
-        var lastDate: String = ""
-        var rawKeys: Set<String> = []
+        let brand: String
         var override: GearOverride
-        var isPending: Bool = false
+        var rawKeys: Set<String> = []
+        var isPending = false
+        var uses: [(entryID: String, date: String)] = []
     }
 
     static func resolveGear(category: GearCategory, rawValue: String, in db: JournalDatabase) -> (key: String, override: GearOverride) {
@@ -63,7 +94,7 @@ enum GearCatalogService {
         // 若输入为某件已有器材的规范显示名（如点选「Feather New Hi-Stainless」而旧规则键为「刀片|featherde」），
         // 反向映射至唯一匹配的既有 override，避免器材库与统计引擎分裂出重复条目
         let prefix = "\(category.rawValue)|"
-        var matchedIdentity: String? = nil
+        var matchedIdentity: GearIdentity? = nil
         var matchedOverride: GearOverride? = nil
         var isAmbiguous = false
         for (k, ov) in db.overrides where k.hasPrefix(prefix) {
@@ -75,8 +106,7 @@ enum GearCatalogService {
             if category == .blade, hydrated.bladeType == nil {
                 hydrated.bladeType = GearKnowledgeBase.inferBladeType(from: hydrated.name)
             }
-            let sig = variantSignature(category: category, override: hydrated)
-            let identity = "\(category.rawValue)|\(hydrated.brand.lowercased())|\(hydrated.name.lowercased())|\(sig)"
+            let identity = GearIdentity(category: category, override: hydrated)
             if let prevId = matchedIdentity {
                 if prevId != identity {
                     isAmbiguous = true
@@ -150,193 +180,167 @@ enum GearCatalogService {
                 ov.handleBrand?.lowercased() ?? "",
                 ov.knotSize?.lowercased() ?? "",
                 ov.knotShape?.rawValue ?? "",
+                ov.brushMaterial?.rawValue ?? "",
                 ov.badgerBand?.rawValue ?? "",
                 ov.badgerTreatment?.rawValue ?? ""
             ].joined(separator: "#")
+        case .soap, .afterShave:
+            return ov.isSample == true ? "sample" : ""
         default:
             return ""
         }
     }
 
-    /// 单次遍历 entries + overrides 构建全部 7 个分类的统一快照（R02）
+    /// 器材库与 SOTD 详情共用字段来源。只有缺少有效的碗字段时才检查起泡记录。
+    static func setupFields(in entry: JournalEntry, database: JournalDatabase) -> [(category: GearCategory, rawValue: String)] {
+        var fields: [(category: GearCategory, rawValue: String)] = []
+        var lathering: String?
+        for field in entry.fields {
+            let value = field.value.trimmingCharacters(in: .whitespacesAndNewlines)
+            if field.label == "起泡" {
+                lathering = value
+            } else if !value.isEmpty, value != "无", value != "-",
+                      let category = categoryForFieldLabel(field.label) {
+                if category == .brush, let comparison = legacyBrushComparison(value, in: database) {
+                    fields.append(contentsOf: comparison.map { (category, $0) })
+                } else {
+                    fields.append((category, value))
+                }
+            }
+        }
+        if !fields.contains(where: { $0.category == .bowl }),
+           let lathering,
+           let bowl = GearKnowledgeBase.extractBowlName(from: lathering),
+           !bowl.isEmpty {
+            fields.append((.bowl, bowl))
+        }
+        return fields
+    }
+
+    /// 兼容旧日记中以空格记录的中文刷子简称。仅拆分能唯一对应已确认器材的对比记录。
+    static func legacyBrushComparison(_ value: String, in db: JournalDatabase) -> [String]? {
+        let tokens = value.split(whereSeparator: \.isWhitespace).map(String.init)
+        guard tokens.count > 1,
+              tokens.allSatisfy({ $0.range(of: #"^\p{Han}{2,}[0-9]*$"#, options: .regularExpression) != nil }) else {
+            return nil
+        }
+        let prefix = "\(GearCategory.brush.rawValue)|"
+        let combinedKey = prefix + tokens.map(GearKnowledgeBase.normalizeKey).joined()
+        guard let priorRule = db.overrides[combinedKey], priorRule.isManuallyConfirmed == true else { return nil }
+
+        var matches: [String] = []
+        var identities = Set<GearIdentity>()
+        for token in tokens {
+            let candidates = db.overrides.compactMap { key, rule -> (rawKey: String, identity: GearIdentity)? in
+                guard key.hasPrefix(prefix), key != combinedKey, rule.isManuallyConfirmed == true else { return nil }
+                let rawKey = String(key.dropFirst(prefix.count))
+                guard rawKey.contains(token) else { return nil }
+                return (rawKey, GearIdentity(category: .brush, override: rule))
+            }
+            guard Set(candidates.map(\.identity)).count == 1,
+                  let candidate = candidates.min(by: { $0.rawKey < $1.rawKey }),
+                  identities.insert(candidate.identity).inserted else { return nil }
+            matches.append(candidate.rawKey)
+        }
+        return identities.contains(GearIdentity(category: .brush, override: priorRule)) ? matches : nil
+    }
+
+    /// 单次聚合构建各分类、使用历史和详情页查询索引。
     static func buildSnapshot(from db: JournalDatabase, revision: UInt64) -> GearCatalogSnapshot {
-        var buckets: [GearCategory: [String: Agg]] = [:]
-        for cat in GearCategory.allCases {
-            buckets[cat] = [:]
-        }
-        let pendingSet = Set(db.pending)
-        // 本地临时缓存：避免同一次快照构建中对同一原始名称重复执行品牌/材质启发式推断
-        var resolveCache: [String: (key: String, override: GearOverride)] = [:]
-        resolveCache.reserveCapacity(max(64, db.overrides.count * 2))
-
-        func cachedResolve(category: GearCategory, rawValue: String) -> (key: String, override: GearOverride) {
-            let cacheKey = "\(category.rawValue)\u{1F}\(rawValue)"
-            if let hit = resolveCache[cacheKey] {
-                return hit
-            }
-            let res = resolveGear(category: category, rawValue: rawValue, in: db)
-            resolveCache[cacheKey] = res
-            return res
-        }
-
-        func merge(category: GearCategory, rawKey: String, override rawOv: GearOverride, date: String?, countDelta: Int) {
-            var override = rawOv
-            override.status = GearStatus.normalized(override.status, for: category)
-            let sig = variantSignature(category: category, override: override)
-            let identity = "\(category.rawValue)|\(override.brand.lowercased())|\(override.name.lowercased())|\(sig)"
-            let pending = pendingSet.contains(rawKey)
-            if var agg = buckets[category]?[identity] {
-                agg.count += countDelta
-                if let d = date, d > agg.lastDate { agg.lastDate = d }
-                agg.rawKeys.insert(rawKey)
-                agg.isPending = agg.isPending || pending
-                mergeMissingFields(into: &agg.override, from: override)
-                buckets[category]?[identity] = agg
-            } else {
-                buckets[category]?[identity] = Agg(
-                    brand: override.brand.isEmpty ? "品牌未注明" : override.brand,
-                    name: override.name,
-                    model: override.displayModel,
-                    count: countDelta,
-                    lastDate: date ?? "",
-                    rawKeys: [rawKey],
-                    override: override,
-                    isPending: pending
-                )
-            }
-        }
-
-        for entry in db.entries {
-            var hasExplicitBowl = false
-            var latheringRaw: String? = nil
-
-            for field in entry.fields {
-                let trimmed = field.value.trimmingCharacters(in: .whitespacesAndNewlines)
-                if field.label == "起泡" {
-                    latheringRaw = trimmed
-                    continue
-                }
-                guard !trimmed.isEmpty, trimmed != "无", trimmed != "-" else { continue }
-                guard let category = categoryForFieldLabel(field.label) else { continue }
-                if category == .bowl {
-                    hasExplicitBowl = true
-                }
-                let (key, ov) = cachedResolve(category: category, rawValue: trimmed)
-                merge(category: category, rawKey: key, override: ov, date: entry.date, countDelta: 1)
-            }
-
-            if !hasExplicitBowl,
-               let lath = latheringRaw,
-               let inferredBowl = GearKnowledgeBase.extractBowlName(from: lath),
-               !inferredBowl.isEmpty {
-                let (key, ov) = cachedResolve(category: .bowl, rawValue: inferredBowl)
-                merge(category: .bowl, rawKey: key, override: ov, date: entry.date, countDelta: 1)
-            }
-        }
-
-        for (k, ov) in db.overrides {
-            guard let sepIdx = k.firstIndex(of: "|"),
-                  let cat = GearCategory(rawValue: String(k[..<sepIdx])) else {
-                continue
-            }
-            var adjusted = ov
-            if cat == .blade, adjusted.bladeType == nil {
-                adjusted.bladeType = GearKnowledgeBase.inferBladeType(from: adjusted.name)
-            }
-            merge(category: cat, rawKey: k, override: adjusted, date: nil, countDelta: 0)
-        }
-
+        let buckets = aggregateGear(in: db)
         var itemsByCategory: [GearCategory: [GearItem]] = [:]
         var brandGroupsByCategory: [GearCategory: [BrandGroup]] = [:]
         var pendingItems: [GearItem] = []
         var catalogNamesByCategory: [GearCategory: [String]] = [:]
+        var usageHistoryByItemID: [String: [GearUse]] = [:]
+        var usageOrdinalsByEntryID: [String: [GearIdentity: Int]] = [:]
 
-        for cat in GearCategory.allCases {
-            let items = finalizeItems(from: buckets[cat] ?? [:], category: cat)
-            itemsByCategory[cat] = items
-            brandGroupsByCategory[cat] = brandGroups(for: items)
-            catalogNamesByCategory[cat] = items.map(\.name)
+        for category in GearCategory.allCases {
+            let aggregates = buckets[category] ?? [:]
+            let finalized = finalizeItems(from: aggregates, category: category)
+            let items = finalized.map(\.item)
+            itemsByCategory[category] = items
+            brandGroupsByCategory[category] = brandGroups(for: items)
+            catalogNamesByCategory[category] = items.map(\.name)
             pendingItems.append(contentsOf: items.filter(\.isPending))
-        }
 
+            for (identity, item) in finalized {
+                guard let uses = aggregates[identity]?.uses, !uses.isEmpty else { continue }
+                usageHistoryByItemID[item.id] = uses.enumerated().map { offset, use in
+                    let ordinal = uses.count - offset
+                    usageOrdinalsByEntryID[use.entryID, default: [:]][identity] = ordinal
+                    return GearUse(entryID: use.entryID, date: use.date, ordinal: ordinal)
+                }
+            }
+        }
         return GearCatalogSnapshot(
             revision: revision,
             itemsByCategory: itemsByCategory,
             brandGroupsByCategory: brandGroupsByCategory,
             pendingItems: pendingItems,
-            catalogNamesByCategory: catalogNamesByCategory
+            catalogNamesByCategory: catalogNamesByCategory,
+            usageHistoryByItemID: usageHistoryByItemID,
+            usageOrdinalsByEntryID: usageOrdinalsByEntryID
         )
     }
 
-    /// 无缓存即时聚合单分类（专供候选数据库校验与合并验证使用，绝不读旧缓存）
+    /// 无缓存校验使用同一套提取、别名解析和计数。
     static func gearItems(for category: GearCategory, in db: JournalDatabase) -> [GearItem] {
-        var byMergedIdentity: [String: Agg] = [:]
-        let pendingSet = Set(db.pending)
-        var resolveCache: [String: (key: String, override: GearOverride)] = [:]
+        let buckets = aggregateGear(in: db, only: category)
+        return finalizeItems(from: buckets[category] ?? [:], category: category).map(\.item)
+    }
 
-        func merge(rawKey: String, override rawOv: GearOverride, date: String?, countDelta: Int) {
-            var override = rawOv
-            override.status = GearStatus.normalized(override.status, for: category)
-            let sig = variantSignature(category: category, override: override)
-            let identity = "\(category.rawValue)|\(override.brand.lowercased())|\(override.name.lowercased())|\(sig)"
-            let pending = pendingSet.contains(rawKey)
-            if var agg = byMergedIdentity[identity] {
-                agg.count += countDelta
-                if let d = date, d > agg.lastDate { agg.lastDate = d }
-                agg.rawKeys.insert(rawKey)
-                agg.isPending = agg.isPending || pending
-                mergeMissingFields(into: &agg.override, from: override)
-                byMergedIdentity[identity] = agg
-            } else {
-                byMergedIdentity[identity] = Agg(
-                    brand: override.brand.isEmpty ? "品牌未注明" : override.brand,
-                    name: override.name,
-                    model: override.displayModel,
-                    count: countDelta,
-                    lastDate: date ?? "",
-                    rawKeys: [rawKey],
-                    override: override,
-                    isPending: pending
-                )
+    private static func aggregateGear(
+        in db: JournalDatabase,
+        only requestedCategory: GearCategory? = nil
+    ) -> [GearCategory: [GearIdentity: Agg]] {
+        var buckets: [GearCategory: [GearIdentity: Agg]] = [:]
+        let pending = Set(db.pending)
+        var resolveCache: [GearCategory: [String: (key: String, override: GearOverride)]] = [:]
+
+        func add(_ rawKey: String, _ override: GearOverride, entry: JournalEntry?, to aggregate: inout Agg) {
+            aggregate.rawKeys.insert(rawKey)
+            aggregate.isPending = aggregate.isPending || pending.contains(rawKey)
+            mergeMissingFields(into: &aggregate.override, from: override)
+            if let entry {
+                aggregate.uses.append((entry.id, entry.date))
             }
         }
 
-        for entry in db.entries {
-            let values: [String]
-            switch category {
-            case .razor: values = entry.fieldValues(matching: ["剃须刀"])
-            case .blade: values = entry.fieldValues(matching: ["刀片"])
-            case .brush: values = entry.fieldValues(matching: ["剃须刷"])
-            case .soap: values = entry.fieldValues(matching: ["剃须皂"])
-            case .preShave: values = entry.fieldValues(matching: ["须前"])
-            case .afterShave: values = entry.fieldValues(matching: ["须后"])
-            case .bowl:
-                let b = entry.bowl
-                values = b.isEmpty ? [] : [b]
-            }
+        func merge(_ rawKey: String, _ override: GearOverride, as identity: GearIdentity, entry: JournalEntry? = nil) {
+            let initial = Agg(brand: override.brand.isEmpty ? "品牌未注明" : override.brand, override: override)
+            add(rawKey, override, entry: entry, to: &buckets[identity.category, default: [:]][identity, default: initial])
+        }
 
-            for v in values {
+        for entry in db.entries.sorted(by: JournalEntry.timelineOrder) {
+            var seen = Set<GearIdentity>()
+            for (category, rawValue) in setupFields(in: entry, database: db)
+            where requestedCategory == nil || requestedCategory == category {
                 let resolved: (key: String, override: GearOverride)
-                if let hit = resolveCache[v] {
-                    resolved = hit
+                if let cached = resolveCache[category]?[rawValue] {
+                    resolved = cached
                 } else {
-                    resolved = resolveGear(category: category, rawValue: v, in: db)
-                    resolveCache[v] = resolved
+                    resolved = resolveGear(category: category, rawValue: rawValue, in: db)
+                    resolveCache[category, default: [:]][rawValue] = resolved
                 }
-                merge(rawKey: resolved.key, override: resolved.override, date: entry.date, countDelta: 1)
+                let identity = GearIdentity(category: category, override: resolved.override)
+                // 重复字段仍保留原始别名，只跳过本篇的重复计数。
+                let isFirstUseInEntry = seen.insert(identity).inserted
+                merge(resolved.key, resolved.override, as: identity, entry: isFirstUseInEntry ? entry : nil)
             }
         }
 
-        let prefix = "\(category.rawValue)|"
-        for (k, ov) in db.overrides where k.hasPrefix(prefix) {
-            var adjusted = ov
-            if category == .blade, adjusted.bladeType == nil {
-                adjusted.bladeType = GearKnowledgeBase.inferBladeType(from: adjusted.name)
+        for (key, rule) in db.overrides {
+            guard let separator = key.firstIndex(of: "|"),
+                  let category = GearCategory(rawValue: String(key[..<separator])),
+                  requestedCategory == nil || requestedCategory == category else { continue }
+            var override = rule
+            if category == .blade, override.bladeType == nil {
+                override.bladeType = GearKnowledgeBase.inferBladeType(from: override.name)
             }
-            merge(rawKey: k, override: adjusted, date: nil, countDelta: 0)
+            merge(key, override, as: GearIdentity(category: category, override: override))
         }
-
-        return finalizeItems(from: byMergedIdentity, category: category)
+        return buckets
     }
 
     private static func categoryForFieldLabel(_ label: String) -> GearCategory? {
@@ -370,20 +374,24 @@ enum GearCatalogService {
         }
     }
 
-    private static func finalizeItems(from map: [String: Agg], category: GearCategory) -> [GearItem] {
-        map.map { (_, agg) in
-            let primaryKey = agg.rawKeys.sorted().first ?? "\(category.rawValue)|\(GearKnowledgeBase.normalizeKey(agg.name))"
+    private static func finalizeItems(
+        from map: [GearIdentity: Agg],
+        category: GearCategory
+    ) -> [(identity: GearIdentity, item: GearItem)] {
+        map.map { identity, agg in
+            let keys = agg.rawKeys.sorted()
+            let primaryKey = keys.first ?? "\(category.rawValue)|\(GearKnowledgeBase.normalizeKey(agg.override.name))"
             let normalizedStatus = GearStatus.normalized(agg.override.status, for: category)
-            return GearItem(
+            let item = GearItem(
                 id: primaryKey,
                 category: category,
                 canonicalKey: primaryKey,
                 brand: agg.brand,
-                name: agg.name,
+                name: agg.override.name,
                 model: agg.override.displayModel,
-                count: agg.count,
-                lastUsedDate: agg.lastDate,
-                rawKeys: Array(agg.rawKeys).sorted(),
+                count: agg.uses.count,
+                lastUsedDate: agg.uses.first?.date ?? "",
+                rawKeys: keys,
                 isPending: agg.isPending,
                 razorType: agg.override.razorType,
                 isAdjustable: agg.override.isAdjustable ?? false,
@@ -404,10 +412,12 @@ enum GearCatalogService {
                 recognizedSource: agg.override.recognizedSource,
                 isManuallyConfirmed: agg.override.isManuallyConfirmed == true
             )
+            return (identity, item)
         }
         .sorted { lhs, rhs in
-            if lhs.count != rhs.count { return lhs.count > rhs.count }
-            return lhs.lastUsedDate > rhs.lastUsedDate
+            if lhs.item.count != rhs.item.count { return lhs.item.count > rhs.item.count }
+            if lhs.item.lastUsedDate != rhs.item.lastUsedDate { return lhs.item.lastUsedDate > rhs.item.lastUsedDate }
+            return lhs.item.id < rhs.item.id
         }
     }
 
@@ -599,7 +609,14 @@ enum GearCatalogService {
     static func referencedEntryCount(for item: GearItem, in db: JournalDatabase) -> Int {
         let keys = removalKeys(for: item)
         return db.entries.reduce(0) { partial, entry in
-            partial + (entryReferencesGear(entry, category: item.category, targetKeys: keys) ? 1 : 0)
+            if item.category == .brush {
+                let referenced = setupFields(in: entry, database: db).contains { category, value in
+                    guard category == .brush, let key = normalizedKeyForFieldValue(value, category: .brush) else { return false }
+                    return keys.contains(key)
+                }
+                return partial + (referenced ? 1 : 0)
+            }
+            return partial + (entryReferencesGear(entry, category: item.category, targetKeys: keys) ? 1 : 0)
         }
     }
 

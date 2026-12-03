@@ -247,6 +247,17 @@ enum GearMutationService {
 
                 for var field in originalEntry.fields {
                     if GearCatalogService.labelMatchesCategory(field.label, prefixes: prefixes) {
+                        if item.category == .brush,
+                           let comparison = GearCatalogService.legacyBrushComparison(field.value, in: db) {
+                            let remaining = comparison.filter { !keys.contains("\(GearCategory.brush.rawValue)|\($0)") }
+                            if remaining.count != comparison.count {
+                                modified = true
+                                newFields.append(contentsOf: remaining.map { JournalField(label: field.label, value: $0) })
+                            } else {
+                                newFields.append(field)
+                            }
+                            continue
+                        }
                         if let key = GearCatalogService.normalizedKeyForFieldValue(field.value, category: item.category),
                            keys.contains(key) {
                             modified = true

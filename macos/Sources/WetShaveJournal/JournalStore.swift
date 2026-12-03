@@ -301,7 +301,7 @@ final class JournalStore: ObservableObject {
         } else {
             candidate.entries.append(updated)
         }
-        candidate.entries.sort { $0.date > $1.date }
+        candidate.entries.sort(by: JournalEntry.timelineOrder)
 
         do {
             try commit(candidate, createBackup: false)

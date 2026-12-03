@@ -1,16 +1,36 @@
 import SwiftUI
 import AppKit
 
+struct JournalFilters {
+    var searchText = ""
+    var result: ShaveResult?
+    var irritation: IrritationLevel?
+
+    var isActive: Bool {
+        !searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || result != nil || irritation != nil
+    }
+}
+
+struct JournalEntryJump {
+    let entry: JournalEntry
+    let clearsFilters: Bool
+
+    init?(entryID: String, entries: [JournalEntry], visibleEntries: [JournalEntry]) {
+        guard let entry = entries.first(where: { $0.id == entryID }) else { return nil }
+        self.entry = entry
+        clearsFilters = !visibleEntries.contains(where: { $0.id == entryID })
+    }
+}
+
 struct JournalView: View {
     @EnvironmentObject var store: JournalStore
     @Environment(\.colorScheme) private var scheme
 
+    @Binding var entryToReveal: String?
+    @Binding var filters: JournalFilters
     let onCreateNew: () -> Void
 
-    @State private var searchText: String = ""
     @State private var selectedEntryID: String?
-    @State private var filterResult: ShaveResult? = nil
-    @State private var filterIrritation: IrritationLevel? = nil
     @State private var editingEntry: JournalEntry? = nil
     @State private var entryToDelete: JournalEntry? = nil
 
@@ -31,20 +51,14 @@ struct JournalView: View {
         store.statisticsSnapshot.entriesByDate
     }
 
-    private var hasActiveFilters: Bool {
-        !searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            || filterResult != nil
-            || filterIrritation != nil
-    }
-
     private var filteredEntries: [JournalEntry] {
-        let q = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let q = filters.searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let parsedMap = store.statisticsSnapshot.parsedProcessByEntryID
         return store.database.entries.filter { entry in
-            if filterResult != nil || filterIrritation != nil {
+            if filters.result != nil || filters.irritation != nil {
                 let proc = parsedMap[entry.id] ?? ProcessParser.parse(entry.processText)
-                if let res = filterResult, proc.result != res { return false }
-                if let irr = filterIrritation, proc.irritation != irr { return false }
+                if let res = filters.result, proc.result != res { return false }
+                if let irr = filters.irritation, proc.irritation != irr { return false }
             }
             if q.isEmpty { return true }
             if entry.date.lowercased().contains(q) { return true }
@@ -70,11 +84,11 @@ struct JournalView: View {
                             Image(systemName: "magnifyingglass")
                                 .font(.system(size: 13.5))
                                 .foregroundStyle(.secondary)
-                            TextField(L10n.t("搜索日期、器材或过程...", "Search date, gear, notes..."), text: $searchText)
+                            TextField(L10n.t("搜索日期、器材或过程...", "Search date, gear, notes..."), text: $filters.searchText)
                                 .textFieldStyle(.plain)
                                 .font(.system(size: 13.5))
-                            if !searchText.isEmpty {
-                                Button { searchText = "" } label: {
+                            if !filters.searchText.isEmpty {
+                                Button { filters.searchText = "" } label: {
                                     Image(systemName: "xmark.circle.fill")
                                         .foregroundStyle(.secondary)
                                 }
@@ -121,8 +135,8 @@ struct JournalView: View {
                                 activeDateISO: activeEntry?.date,
                                 displayedMonth: $calendarDisplayedMonth,
                                 selectedEmptyDateISO: $selectedEmptyDateISO,
-                                onSelectRecordedDate: { isoDate, dayEntries in
-                                    jumpToRecordedDate(isoDate, dayEntries: dayEntries)
+                                onSelectRecordedDate: { _, dayEntries in
+                                    jumpToRecordedDate(dayEntries: dayEntries)
                                 },
                                 onRequestBackfill: { isoDate, date in
                                     showCalendarPopover = false
@@ -136,44 +150,42 @@ struct JournalView: View {
 
                     HStack(spacing: 7) {
                         Menu {
-                            Button(L10n.t("全部效果", "All Results")) { filterResult = nil }
+                            Button(L10n.t("全部效果", "All Results")) { filters.result = nil }
                             Divider()
                             ForEach(ShaveResult.allCases) { r in
-                                Button(r.displayName) { filterResult = r }
+                                Button(r.displayName) { filters.result = r }
                             }
                         } label: {
-                            Text(filterResult?.displayName ?? L10n.t("效果", "Result"))
-                                .font(.system(size: 12.5, weight: filterResult != nil ? .semibold : .medium))
+                            Text(filters.result?.displayName ?? L10n.t("效果", "Result"))
+                                .font(.system(size: 12.5, weight: filters.result != nil ? .semibold : .medium))
                                 .padding(.horizontal, 11)
                                 .padding(.vertical, 5.5)
-                                .background(Capsule().fill(filterResult != nil ? ShaveTheme.accentSoft : ShaveTheme.subtleSurface(scheme)))
-                                .foregroundStyle(filterResult != nil ? ShaveTheme.accent : .primary)
+                                .background(Capsule().fill(filters.result != nil ? ShaveTheme.accentSoft : ShaveTheme.subtleSurface(scheme)))
+                                .foregroundStyle(filters.result != nil ? ShaveTheme.accent : .primary)
                                 .contentShape(Capsule())
                         }
                         .menuStyle(.borderlessButton)
 
                         Menu {
-                            Button(L10n.t("全部肤感", "All Comfort")) { filterIrritation = nil }
+                            Button(L10n.t("全部肤感", "All Comfort")) { filters.irritation = nil }
                             Divider()
                             ForEach(IrritationLevel.allCases) { l in
-                                Button(l.displayName) { filterIrritation = l }
+                                Button(l.displayName) { filters.irritation = l }
                             }
                         } label: {
-                            Text(filterIrritation?.displayName ?? L10n.t("肤感", "Comfort"))
-                                .font(.system(size: 12.5, weight: filterIrritation != nil ? .semibold : .medium))
+                            Text(filters.irritation?.displayName ?? L10n.t("肤感", "Comfort"))
+                                .font(.system(size: 12.5, weight: filters.irritation != nil ? .semibold : .medium))
                                 .padding(.horizontal, 11)
                                 .padding(.vertical, 5.5)
-                                .background(Capsule().fill(filterIrritation != nil ? ShaveTheme.accentSoft : ShaveTheme.subtleSurface(scheme)))
-                                .foregroundStyle(filterIrritation != nil ? ShaveTheme.accent : .primary)
+                                .background(Capsule().fill(filters.irritation != nil ? ShaveTheme.accentSoft : ShaveTheme.subtleSurface(scheme)))
+                                .foregroundStyle(filters.irritation != nil ? ShaveTheme.accent : .primary)
                                 .contentShape(Capsule())
                         }
                         .menuStyle(.borderlessButton)
 
-                        if hasActiveFilters {
+                        if filters.isActive {
                             Button {
-                                searchText = ""
-                                filterResult = nil
-                                filterIrritation = nil
+                                filters = JournalFilters()
                             } label: {
                                 Text(L10n.t("清除", "Clear"))
                                     .font(.system(size: 12.5, weight: .medium))
@@ -254,7 +266,7 @@ struct JournalView: View {
                             .padding(10)
                         }
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        .onChange(of: scrollRequestToken) { _, _ in
+                        .onChange(of: scrollRequestToken, initial: true) { _, _ in
                             guard let targetID = scrollTargetID else { return }
                             DispatchQueue.main.async {
                                 withAnimation(.easeInOut(duration: 0.24)) {
@@ -301,16 +313,19 @@ struct JournalView: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .onChange(of: entryToReveal, initial: true) { _, entryID in
+            guard let entryID else { return }
+            revealEntry(entryID)
+            entryToReveal = nil
+        }
         .sheet(item: $editingEntry) { entry in
             EntryEditorSheet(editingEntry: entry)
                 .environmentObject(store)
         }
         .sheet(item: $backfillDateTarget) { target in
             EntryEditorSheet(editingEntry: nil, initialDate: target.date) { saved in
-                if hasActiveFilters {
-                    searchText = ""
-                    filterResult = nil
-                    filterIrritation = nil
+                if filters.isActive {
+                    filters = JournalFilters()
                 }
                 selectedEntryID = saved.id
                 scrollTargetID = saved.id
@@ -336,22 +351,8 @@ struct JournalView: View {
         }
     }
 
-    private func jumpToRecordedDate(_ isoDate: String, dayEntries: [JournalEntry]) {
+    private func jumpToRecordedDate(dayEntries: [JournalEntry]) {
         guard !dayEntries.isEmpty else { return }
-        selectedEmptyDateISO = nil
-
-        let visibleIDs = Set(filteredEntries.map(\.id))
-        let hasVisibleMatch = dayEntries.contains { visibleIDs.contains($0.id) }
-        if !hasVisibleMatch && hasActiveFilters {
-            searchText = ""
-            filterResult = nil
-            filterIrritation = nil
-            store.showToast(
-                L10n.t("已清除冲突筛选并定位到 \(isoDate)", "Cleared filters and jumped to \(isoDate)"),
-                isLoading: false
-            )
-        }
-
         let target: JournalEntry
         if dayEntries.count > 1,
            let currentID = selectedEntryID,
@@ -360,9 +361,26 @@ struct JournalView: View {
         } else {
             target = dayEntries[0]
         }
+        revealEntry(target.id)
+    }
 
-        selectedEntryID = target.id
-        scrollTargetID = target.id
+    private func revealEntry(_ entryID: String) {
+        guard let jump = JournalEntryJump(
+            entryID: entryID,
+            entries: store.database.entries,
+            visibleEntries: filteredEntries
+        ) else {
+            store.showToast(L10n.t("找不到这篇 SOTD 记录", "This SOTD entry could not be found"))
+            return
+        }
+        if jump.clearsFilters {
+            filters = JournalFilters()
+            let date = jump.entry.date
+            store.showToast(L10n.t("已清除冲突筛选并定位到 \(date)", "Cleared filters and jumped to \(date)"))
+        }
+        selectedEmptyDateISO = nil
+        selectedEntryID = jump.entry.id
+        scrollTargetID = jump.entry.id
         scrollRequestToken = UUID()
     }
 
@@ -513,34 +531,21 @@ private struct EntryDetailPane: View {
 
     /// 按「剃须刀/刀片、剃须刷/剃须皂、须前/须后、剃须碗」双列配对顺序编排本日装备
     private func buildPairedSetupTiles() -> [SetupTileEntry] {
-        var list: [SetupTileEntry] = []
-        let razors = entry.fieldValues(matching: ["剃须刀"])
-        let blades = entry.fieldValues(matching: ["刀片"])
-        let maxPair = max(razors.count, blades.count)
-        for idx in 0..<maxPair {
-            if idx < razors.count {
-                list.append(SetupTileEntry(id: "razor-\(idx)-\(razors[idx])", category: .razor, rawValue: razors[idx]))
+        let fields = GearCatalogService.setupFields(in: entry, database: store.database)
+        let fieldsByCategory = Dictionary(grouping: fields, by: \.category)
+        let pairs: [(GearCategory, GearCategory?)] = [(.razor, .blade), (.brush, .soap), (.preShave, .afterShave), (.bowl, nil)]
+        var tiles: [SetupTileEntry] = []
+        for (left, right) in pairs {
+            let leftFields = fieldsByCategory[left] ?? []
+            let rightFields = right.flatMap { fieldsByCategory[$0] } ?? []
+            for index in 0..<max(leftFields.count, rightFields.count) {
+                for fields in [leftFields, rightFields] where fields.indices.contains(index) {
+                    let field = fields[index]
+                    tiles.append(SetupTileEntry(id: "\(field.category.rawValue)-\(index)", category: field.category, rawValue: field.rawValue))
+                }
             }
-            if idx < blades.count {
-                list.append(SetupTileEntry(id: "blade-\(idx)-\(blades[idx])", category: .blade, rawValue: blades[idx]))
-            }
         }
-        if !entry.brush.isEmpty {
-            list.append(SetupTileEntry(id: "brush-\(entry.brush)", category: .brush, rawValue: entry.brush))
-        }
-        if !entry.soap.isEmpty {
-            list.append(SetupTileEntry(id: "soap-\(entry.soap)", category: .soap, rawValue: entry.soap))
-        }
-        if !entry.preShave.isEmpty && entry.preShave != "无" {
-            list.append(SetupTileEntry(id: "preshave-\(entry.preShave)", category: .preShave, rawValue: entry.preShave))
-        }
-        if !entry.afterShave.isEmpty && entry.afterShave != "无" {
-            list.append(SetupTileEntry(id: "aftershave-\(entry.afterShave)", category: .afterShave, rawValue: entry.afterShave))
-        }
-        if !entry.bowl.isEmpty {
-            list.append(SetupTileEntry(id: "bowl-\(entry.bowl)", category: .bowl, rawValue: entry.bowl))
-        }
-        return list
+        return tiles
     }
 
     @ViewBuilder
@@ -635,7 +640,7 @@ private struct EntryDetailPane: View {
                         } else {
                             LazyVGrid(columns: setupColumns, spacing: 12) {
                                 ForEach(setupTiles) { tile in
-                                    GearMiniTile(category: tile.category, rawValue: tile.rawValue)
+                                    GearMiniTile(entryID: entry.id, category: tile.category, rawValue: tile.rawValue)
                                 }
                             }
                             .background(
@@ -728,12 +733,42 @@ private struct GearMiniTile: View {
     @EnvironmentObject var store: JournalStore
     @Environment(\.colorScheme) private var scheme
 
+    let entryID: String
     let category: GearCategory
     let rawValue: String
 
+    private var categoryLabel: some View {
+        Text(category.singularName)
+            .font(.system(size: 11.5, weight: .medium))
+            .foregroundStyle(.secondary)
+            .fixedSize()
+    }
+
+    @ViewBuilder
+    private func usageBadges(singleBladeUse: Int?, ordinal: Int?) -> some View {
+        if let use = singleBladeUse {
+            TagPill(
+                text: L10n.t("单片第 \(use) 次", "This blade: \(L10n.gearUseOrdinal(use))"),
+                color: ShaveTheme.accent
+            )
+            .fixedSize()
+        }
+        if let ordinal {
+            TagPill(
+                text: category == .blade
+                    ? L10n.t("型号累计第 \(ordinal) 次", "Model: \(L10n.gearUseOrdinal(ordinal))")
+                    : L10n.gearUseOrdinal(ordinal),
+                neutral: true
+            )
+            .fixedSize()
+        }
+    }
+
     var body: some View {
         let (_, ov) = store.resolveGear(category: category, rawValue: rawValue)
-        let bladeParsed = category == .blade ? GearKnowledgeBase.parseBladeUsage(rawValue) : (rawValue, nil)
+        let identity = GearIdentity(category: category, override: ov)
+        let ordinal = store.catalogSnapshot.usageOrdinal(entryID: entryID, identity: identity)
+        let singleBladeUse = category == .blade ? GearKnowledgeBase.parseBladeUsage(rawValue).useCount : nil
         let specTags = GearSpecFormatter.specTags(category: category, override: ov, includeSampleTag: true)
         let resolvedRazorType = category == .razor
             ? (ov.razorType ?? GearKnowledgeBase.inferRazorType(from: ov.name))
@@ -753,13 +788,18 @@ private struct GearMiniTile: View {
             .padding(.bottom, 2)
 
             VStack(alignment: .leading, spacing: 9) {
-                HStack(spacing: 6) {
-                    Text(category.singularName)
-                        .font(.system(size: 11.5, weight: .medium))
-                        .foregroundStyle(.secondary)
-                    Spacer()
-                    if let use = bladeParsed.1 {
-                        TagPill(text: L10n.isEnglish ? L10n.ordinal(use) : "第 \(use) 次", color: ShaveTheme.accent)
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 5) {
+                        categoryLabel
+                        Spacer(minLength: 4)
+                        usageBadges(singleBladeUse: singleBladeUse, ordinal: ordinal)
+                    }
+                    VStack(alignment: .leading, spacing: 5) {
+                        categoryLabel
+                        FlowLayout(spacing: 5, lineSpacing: 5) {
+                            usageBadges(singleBladeUse: singleBladeUse, ordinal: ordinal)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .trailing)
                     }
                 }
 

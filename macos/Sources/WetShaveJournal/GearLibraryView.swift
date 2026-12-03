@@ -17,6 +17,8 @@ struct GearLibraryView: View {
     @EnvironmentObject var store: JournalStore
     @Environment(\.colorScheme) private var scheme
 
+    let onOpenJournalEntry: (String) -> Void
+
     @State private var selectedCategory: GearCategory = .razor
     @State private var viewMode: GearViewMode = .single
     @State private var searchText: String = ""
@@ -399,8 +401,7 @@ struct GearLibraryView: View {
                         spacing: 12
                     ) {
                         ForEach(filteredItems) { item in
-                            GearCardView(item: item)
-                                .onTapGesture { editingItem = item }
+                            GearCardView(item: item, onEdit: { editingItem = item }, onOpenJournalEntry: onOpenJournalEntry)
                                 .contextMenu {
                                     Button {
                                         editingItem = item
@@ -428,7 +429,8 @@ struct GearLibraryView: View {
                                 category: selectedCategory,
                                 isReadOnlyProtected: store.isReadOnlyProtected,
                                 onSelectItem: { editingItem = $0 },
-                                onDeleteItem: { itemToDelete = $0 }
+                                onDeleteItem: { itemToDelete = $0 },
+                                onOpenJournalEntry: onOpenJournalEntry
                             )
                         }
                     }
@@ -527,6 +529,7 @@ private struct BrandSectionView: View {
     let isReadOnlyProtected: Bool
     let onSelectItem: (GearItem) -> Void
     let onDeleteItem: (GearItem) -> Void
+    let onOpenJournalEntry: (String) -> Void
     @State private var isExpanded: Bool = true
 
     var body: some View {
@@ -561,8 +564,7 @@ private struct BrandSectionView: View {
                     spacing: 12
                 ) {
                     ForEach(group.items) { item in
-                        GearCardView(item: item)
-                            .onTapGesture { onSelectItem(item) }
+                        GearCardView(item: item, onEdit: { onSelectItem(item) }, onOpenJournalEntry: onOpenJournalEntry)
                             .contextMenu {
                                 Button {
                                     onSelectItem(item)

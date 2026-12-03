@@ -6,8 +6,13 @@ import SwiftUI
 /// - 中部：品牌小字（混搭刷展示「毛结 × 手柄」）+ 醒目型号主标题（最多 2 行截断，悬浮显示完整信息）
 /// - 底部：精简核心属性胶囊单行自动收敛（自动隐藏放不下的尾标，绝不溢出）
 struct GearCardView: View {
+    @EnvironmentObject private var store: JournalStore
     @Environment(\.colorScheme) private var scheme
+    @State private var showsUsageHistory = false
+
     let item: GearItem
+    let onEdit: () -> Void
+    let onOpenJournalEntry: (String) -> Void
 
     private struct CompactPill: Identifiable {
         let id: String
@@ -89,97 +94,67 @@ struct GearCardView: View {
         return lines.joined(separator: "\n")
     }
 
-    var body: some View {
-        let pills = bottomPills
-        let contentOpacity = ShaveTheme.gearCardContentOpacity(status: item.status)
+    private var useCountBadge: some View {
+        Text(L10n.t("\(item.count) 次", "\(item.count)"))
+            .font(.system(size: 11, weight: .semibold, design: .rounded))
+            .foregroundStyle(item.count > 0 ? ShaveTheme.accent : .secondary)
+            .lineLimit(1)
+            .fixedSize()
+            .padding(.horizontal, 6.5)
+            .padding(.vertical, 2.5)
+            .background(Capsule().fill(item.count > 0 ? ShaveTheme.accentSoft : ShaveTheme.subtleSurface(scheme)))
+    }
 
-        Color.clear
-            .aspectRatio(1, contentMode: .fit)
-            .overlay(
-                VStack(alignment: .leading, spacing: 0) {
-                    // 顶部：左原形 Logo（38pt 高）+ 右使用次数角标与状态小圆点
-                    HStack(alignment: .top, spacing: 6) {
-                        BrandAvatarView(
-                            brand: item.brand,
-                            size: 38,
-                            maxWidth: 68,
-                            category: item.category,
-                            alignment: .leading
-                        )
-
-                        Spacer(minLength: 4)
-
-                        HStack(alignment: .center, spacing: 5) {
-                            if item.isPending {
-                                Circle()
-                                    .fill(ShaveTheme.amber)
-                                    .frame(width: 7, height: 7)
-                                    .help(L10n.t("待确认", "Pending"))
+    private var usageHistoryPopover: some View {
+        let history = store.catalogSnapshot.usageHistory(for: item)
+        return VStack(alignment: .leading, spacing: 10) {
+            Text(L10n.t("使用历史", "Usage History"))
+                .font(.headline)
+            Text(item.canonicalDisplayName)
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+            Divider()
+            ScrollView {
+                LazyVStack(spacing: 0) {
+                    ForEach(history) { use in
+                        Button {
+                            showsUsageHistory = false
+                            onOpenJournalEntry(use.entryID)
+                        } label: {
+                            HStack(spacing: 8) {
+                                Text(L10n.gearUseDate(use.date))
+                                Spacer(minLength: 4)
+                                Text(L10n.gearUseOrdinal(use.ordinal))
+                                    .foregroundStyle(.secondary)
+                                Image(systemName: "chevron.right")
+                                    .font(.system(size: 9, weight: .semibold))
+                                    .foregroundStyle(ShaveTheme.accent)
+                                    .accessibilityHidden(true)
                             }
-
-                            Circle()
-                                .fill(ShaveTheme.statusColor(for: item.status))
-                                .frame(width: 7, height: 7)
-                                .help(item.status.displayName)
-
-                            Text(L10n.t("\(item.count)次", "\(item.count)"))
-                                .font(.system(size: 11, weight: .semibold, design: .rounded))
-                                .foregroundStyle(.secondary)
-                                .lineLimit(1)
-                                .fixedSize()
-                                .padding(.horizontal, 6.5)
-                                .padding(.vertical, 2.5)
-                                .background(
-                                    Capsule()
-                                        .fill(ShaveTheme.subtleSurface(scheme))
-                                )
+                            .font(.system(size: 13))
+                            .frame(minHeight: 34)
+                            .contentShape(Rectangle())
                         }
-                    }
-
-                    Spacer(minLength: 8)
-
-                    // 中部：品牌小字 + 醒目型号主标题（最多 2 行截断）
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text(brandSubtitle)
-                            .font(.system(size: 11.5, weight: .medium))
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                            .truncationMode(.tail)
-
-                        Text(item.model)
-                            .font(.system(size: 14.5, weight: .bold))
-                            .foregroundStyle(.primary)
-                            .lineLimit(2)
-                            .truncationMode(.tail)
-                            .multilineTextAlignment(.leading)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-
-                    Spacer(minLength: 6)
-
-                    // 底部：精简核心属性胶囊（单行自动收敛不溢出）；无属性时展示克制的最近使用日期
-                    if !pills.isEmpty {
-                        SingleLineFittingTagRow(spacing: 4) {
-                            ForEach(pills) { pill in
-                                CompactSpecCapsule(text: pill.text, tint: pill.tint)
-                            }
-                        }
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                    } else {
-                        Text(
-                            item.lastUsedDate.isEmpty
-                                ? L10n.t("尚未使用", "Unused")
-                                : L10n.t("最近 \(item.lastUsedDate)", "Last \(item.lastUsedDate)")
-                        )
-                        .font(.system(size: 10.5))
-                        .foregroundStyle(.tertiary)
-                        .lineLimit(1)
+                        .buttonStyle(.plain)
                     }
                 }
-                .opacity(contentOpacity)
-                .padding(12)
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-            )
+            }
+            .frame(height: min(272, CGFloat(history.count) * 34))
+        }
+        .padding(14)
+        .frame(width: 274)
+    }
+
+    var body: some View {
+        Color.clear
+            .aspectRatio(1, contentMode: .fit)
+            .overlay {
+                Button(action: onEdit) {
+                    cardContents
+                }
+                .buttonStyle(.plain)
+                .help(fullHoverSummary)
+            }
             .background(
                 RoundedRectangle(cornerRadius: 14, style: .continuous)
                     .fill(ShaveTheme.gearCardBackground(status: item.status, scheme: scheme))
@@ -190,10 +165,111 @@ struct GearCardView: View {
                         ShaveTheme.gearCardBorder(status: item.status, isPending: item.isPending, scheme: scheme),
                         lineWidth: (item.isPending || item.status == .borrowed) ? 1.25 : 1
                     )
+                    .allowsHitTesting(false)
             )
             .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-            .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-            .help(fullHoverSummary)
+            .overlay(alignment: .topTrailing) {
+                Group {
+                    if item.count > 0 {
+                        Button {
+                            showsUsageHistory.toggle()
+                        } label: {
+                            useCountBadge
+                        }
+                        .buttonStyle(.plain)
+                        .help(L10n.t("查看使用历史", "View Usage History"))
+                        .accessibilityLabel(L10n.t("使用历史，\(item.count) 次", "Usage history, \(item.count) uses"))
+                        .popover(isPresented: $showsUsageHistory, arrowEdge: .top) {
+                            usageHistoryPopover
+                        }
+                    } else {
+                        useCountBadge
+                            .allowsHitTesting(false)
+                    }
+                }
+                .padding([.top, .trailing], 12)
+            }
+    }
+
+    private var cardContents: some View {
+        let pills = bottomPills
+        let contentOpacity = ShaveTheme.gearCardContentOpacity(status: item.status)
+        return VStack(alignment: .leading, spacing: 0) {
+            // 顶部：左原形 Logo（38pt 高）+ 右使用次数角标与状态小圆点
+            HStack(alignment: .top, spacing: 6) {
+                BrandAvatarView(
+                    brand: item.brand,
+                    size: 38,
+                    maxWidth: 68,
+                    category: item.category,
+                    alignment: .leading
+                )
+
+                Spacer(minLength: 4)
+
+                HStack(alignment: .center, spacing: 5) {
+                    if item.isPending {
+                        Circle()
+                            .fill(ShaveTheme.amber)
+                            .frame(width: 7, height: 7)
+                            .help(L10n.t("待确认", "Pending"))
+                    }
+
+                    Circle()
+                        .fill(ShaveTheme.statusColor(for: item.status))
+                        .frame(width: 7, height: 7)
+                        .help(item.status.displayName)
+
+                    useCountBadge
+                        .hidden()
+                        .accessibilityHidden(true)
+                }
+            }
+
+            Spacer(minLength: 8)
+
+            // 中部：品牌小字 + 醒目型号主标题（最多 2 行截断）
+            VStack(alignment: .leading, spacing: 3) {
+                Text(brandSubtitle)
+                    .font(.system(size: 11.5, weight: .medium))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+
+                Text(item.model)
+                    .font(.system(size: 14.5, weight: .bold))
+                    .foregroundStyle(.primary)
+                    .lineLimit(2)
+                    .truncationMode(.tail)
+                    .multilineTextAlignment(.leading)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            Spacer(minLength: 6)
+
+            // 底部：精简核心属性胶囊（单行自动收敛不溢出）；无属性时展示克制的最近使用日期
+            if !pills.isEmpty {
+                SingleLineFittingTagRow(spacing: 4) {
+                    ForEach(pills) { pill in
+                        CompactSpecCapsule(text: pill.text, tint: pill.tint)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            } else {
+                Text(
+                    item.lastUsedDate.isEmpty
+                        ? L10n.t("尚未使用", "Unused")
+                        : L10n.t("最近 \(item.lastUsedDate)", "Last \(item.lastUsedDate)")
+                )
+                .font(.system(size: 10.5))
+                .foregroundStyle(.tertiary)
+                .lineLimit(1)
+            }
+        }
+        .opacity(contentOpacity)
+        .padding(12)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .contentShape(Rectangle())
     }
 }
 

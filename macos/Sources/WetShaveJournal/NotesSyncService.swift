@@ -234,7 +234,7 @@ enum NotesSyncService {
         }
 
         if plan.added > 0 || plan.updatedFromSource > 0 || plan.removedSameIDDuplicates > 0 {
-            candidate.entries.sort { $0.date > $1.date }
+            candidate.entries.sort(by: JournalEntry.timelineOrder)
         }
         candidate.lastSync = Date().timeIntervalSinceReferenceDate
         plan.database = candidate

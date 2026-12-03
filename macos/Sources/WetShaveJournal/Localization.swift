@@ -93,4 +93,20 @@ enum L10n {
             }
         }
     }
+
+    static func gearUseOrdinal(_ number: Int) -> String {
+        t("第 \(number) 次", "\(ordinal(number)) use")
+    }
+
+    static func gearUseDate(_ raw: String, relativeTo today: Date = Date()) -> String {
+        guard let date = JournalDateFormatter.isoDay.date(from: raw) else { return raw }
+        let calendar = Calendar(identifier: .gregorian)
+        let includeYear = calendar.component(.year, from: date) != calendar.component(.year, from: today)
+        if isEnglish {
+            let concise = Date.FormatStyle().month(.abbreviated).day().locale(Locale(identifier: "en_US"))
+            return date.formatted(includeYear ? concise.year() : concise)
+        }
+        let day = "\(calendar.component(.month, from: date)) 月 \(calendar.component(.day, from: date)) 日"
+        return includeYear ? "\(calendar.component(.year, from: date)) 年 \(day)" : day
+    }
 }

@@ -37,6 +37,8 @@ struct ContentView: View {
     @Environment(\.colorScheme) private var scheme
 
     @State private var selectedTab: AppTab = .journal
+    @State private var journalEntryToReveal: String?
+    @State private var journalFilters = JournalFilters()
     @State private var columnVisibility: NavigationSplitViewVisibility = .automatic
     @State private var lastObservedWindowWidth: CGFloat = 0
     @State private var showNewEntrySheet = false
@@ -144,12 +146,15 @@ struct ContentView: View {
                     Group {
                         switch selectedTab {
                         case .journal:
-                            JournalView(onCreateNew: {
+                            JournalView(entryToReveal: $journalEntryToReveal, filters: $journalFilters, onCreateNew: {
                                 newEntryDraft = nil
                                 showNewEntrySheet = true
                             })
                         case .gear:
-                            GearLibraryView()
+                            GearLibraryView(onOpenJournalEntry: { entryID in
+                                journalEntryToReveal = entryID
+                                selectedTab = .journal
+                            })
                         case .randomDraw:
                             RandomDrawView(onRecordSOTD: { draft in
                                 newEntryDraft = draft

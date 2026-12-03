@@ -169,6 +169,11 @@ struct JournalEntry: Codable, Identifiable, Hashable {
     /// 云盘双端同步最后修改时间（ISO8601 UTC 字符串，可选，100% 向后兼容旧版 journal.json）
     var updatedAt: String? = nil
 
+    static func timelineOrder(_ lhs: Self, _ rhs: Self) -> Bool {
+        if lhs.date != rhs.date { return lhs.date > rhs.date }
+        return lhs.id < rhs.id
+    }
+
     static func contentFingerprint(date: String, fields: [JournalField]) -> String {
         let canonical = ([date] + fields.map { "\($0.label)=\($0.value)" }).joined(separator: "\n")
         return StableHash.fnv1a64Hex(canonical)

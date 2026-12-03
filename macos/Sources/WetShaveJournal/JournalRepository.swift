@@ -142,7 +142,7 @@ final class JournalRepository {
         }
         let data = try Data(contentsOf: journalFileURL)
         var decoded = try JSONDecoder().decode(JournalDatabase.self, from: data)
-        decoded.entries.sort { $0.date > $1.date }
+        decoded.entries.sort(by: JournalEntry.timelineOrder)
         return decoded
     }
 
