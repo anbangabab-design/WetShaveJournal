@@ -231,6 +231,50 @@ final class CloudSyncTests: XCTestCase {
         XCTAssertTrue(FileManager.default.fileExists(atPath: cloudLogos.appendingPathComponent("karve.png").path))
     }
 
+    func testBlockedLogoSyncReportsPartialAndCanRetry() throws {
+        let localDir = try makeTempDir()
+        let cloudDir = try makeTempDir()
+        let fm = FileManager.default
+        defer {
+            try? fm.removeItem(at: localDir)
+            try? fm.removeItem(at: cloudDir)
+        }
+
+        let repo = JournalRepository(dataDirectoryURL: localDir)
+        let cloudRepo = JournalRepository(dataDirectoryURL: cloudDir)
+        let journal = JournalDatabase(entries: [JournalEntry(id: "local-1", date: "2026-11-26", fields: [])])
+        try repo.persist(journal, createBackup: false, isReadOnlyProtected: false)
+
+        let localLogos = localDir.appendingPathComponent("CustomLogos", isDirectory: true)
+        let cloudLogos = cloudDir.appendingPathComponent("CustomLogos")
+        let logoName = "karve.png"
+        let logoData = Data([0x89, 0x50, 0x4E, 0x47, 1, 2, 3, 4])
+        try fm.createDirectory(at: localLogos, withIntermediateDirectories: true)
+        try logoData.write(to: localLogos.appendingPathComponent(logoName))
+        try Data().write(to: cloudLogos)
+
+        let first = CloudSyncService.performBidirectionalSync(localRepository: repo, cloudSyncDirectory: cloudDir)
+        XCTAssertEqual(first.status, .partial)
+        XCTAssertEqual(first.logoSyncFailures, 1)
+        XCTAssertTrue(first.remoteDidChange)
+        XCTAssertEqual(try cloudRepo.load()?.entries, journal.entries)
+
+        let stillBlocked = CloudSyncService.performBidirectionalSync(localRepository: repo, cloudSyncDirectory: cloudDir)
+        XCTAssertEqual(stillBlocked.status, .partial)
+        XCTAssertEqual(stillBlocked.logosPushed, 0)
+        XCTAssertTrue(stillBlocked.summaryText(isEnglish: false).contains("品牌图标同步未完成"))
+
+        try fm.removeItem(at: cloudLogos)
+        let retried = CloudSyncService.performBidirectionalSync(localRepository: repo, cloudSyncDirectory: cloudDir)
+        XCTAssertEqual(retried.status, .synced)
+        XCTAssertEqual(retried.logosPushed, 1)
+        XCTAssertNil(retried.logoSyncFailures)
+        XCTAssertEqual(try Data(contentsOf: cloudLogos.appendingPathComponent(logoName)), logoData)
+
+        let upToDate = CloudSyncService.performBidirectionalSync(localRepository: repo, cloudSyncDirectory: cloudDir)
+        XCTAssertEqual(upToDate.status, .upToDate)
+    }
+
     func testUnavailableCloudDirectoryDegradesGracefullyWithoutCreatingFolder() throws {
         let localDir = try makeTempDir("unavail_local")
         defer { try? FileManager.default.removeItem(at: localDir) }

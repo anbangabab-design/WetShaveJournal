@@ -421,7 +421,7 @@ struct SettingsView: View {
                                     }
 
                                     if let result = store.lastCloudSyncResult {
-                                        let isWarn = result.status == .unavailable || result.status == .error
+                                        let isWarn = result.status == .partial || result.status == .unavailable || result.status == .error
                                         Label(
                                             result.summaryText(isEnglish: L10n.isEnglish),
                                             systemImage: isWarn
@@ -432,7 +432,7 @@ struct SettingsView: View {
                                         .foregroundStyle(
                                             result.status == .error
                                                 ? ShaveTheme.crimson
-                                                : (result.status == .unavailable ? ShaveTheme.amber : ShaveTheme.forest)
+                                                : (isWarn ? ShaveTheme.amber : ShaveTheme.forest)
                                         )
                                     }
                                 }
@@ -634,6 +634,8 @@ struct SettingsView: View {
                 TagPill(text: L10n.t("目录不可用", "Unavailable"), color: ShaveTheme.amber)
             case .error:
                 TagPill(text: L10n.t("同步异常", "Error"), color: ShaveTheme.crimson)
+            case .partial:
+                TagPill(text: L10n.t("图标同步未完成", "Logo sync incomplete"), color: ShaveTheme.amber)
             case .sameDirectory:
                 TagPill(text: L10n.t("同目录跳过", "Same Folder"), color: ShaveTheme.amber)
             case .synced, .upToDate:

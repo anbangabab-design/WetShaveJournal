@@ -2,10 +2,9 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
-VERSION="1.4.3"
-BUILD_NUM="21"
+VERSION="1.4.4"
+BUILD_NUM="22"
 APP_NAME="WetShaveJournal"
-APP_DISPLAY_NAME="湿剃日记"
 ARCH_TAG="arm64"
 STAGE_DIR="/tmp/WetShaveJournal_stage"
 DMG_STAGE_DIR="/tmp/WetShaveJournal_dmg_stage"
@@ -64,7 +63,7 @@ cat << EOF > "$APP/Contents/Info.plist"
     <key>CFBundleIdentifier</key><string>com.personal.wetshavejournal</string>
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>CFBundleName</key><string>${APP_NAME}</string>
-    <key>CFBundleDisplayName</key><string>${APP_DISPLAY_NAME}</string>
+    <key>CFBundleDisplayName</key><string>${APP_NAME}</string>
     <key>CFBundleIconFile</key><string>AppIcon</string>
     <key>CFBundleShortVersionString</key><string>${VERSION}</string>
     <key>CFBundleVersion</key><string>${BUILD_NUM}</string>
@@ -96,11 +95,11 @@ ditto -c -k --sequesterRsrc --keepParent "$APP" "$ZIP_PATH"
 
 rm -rf "$DMG_STAGE_DIR"
 mkdir -p "$DMG_STAGE_DIR"
-ditto "$APP" "$DMG_STAGE_DIR/${APP_DISPLAY_NAME}.app"
+ditto "$APP" "$DMG_STAGE_DIR/${APP_NAME}.app"
 ln -s /Applications "$DMG_STAGE_DIR/Applications"
 
 hdiutil create \
-  -volname "${APP_DISPLAY_NAME} ${VERSION}" \
+  -volname "${APP_NAME} ${VERSION}" \
   -srcfolder "$DMG_STAGE_DIR" \
   -ov \
   -format UDZO \

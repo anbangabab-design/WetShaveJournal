@@ -5,6 +5,7 @@ import Foundation
 enum CloudSyncStatus: String, Codable, Equatable, Sendable {
     case synced
     case upToDate
+    case partial
     case unavailable
     case sameDirectory
     case disabled
@@ -26,6 +27,7 @@ struct CloudSyncResult: Codable, Equatable, Sendable {
     var localDidChange: Bool = false
     var remoteDidChange: Bool = false
     var errorMessage: String? = nil
+    var logoSyncFailures: Int? = nil
 
     var totalPulledEntries: Int { entriesAdded + entriesUpdated }
     var totalPulledRules: Int { rulesAdded + rulesUpdated }
@@ -51,6 +53,11 @@ struct CloudSyncResult: Codable, Equatable, Sendable {
             return isEnglish ? "Sync failed: \(detail)" : "同步失败：\(detail)"
         case .upToDate:
             return isEnglish ? "Both devices are up to date" : "双端数据已一致"
+        case .partial:
+            let failures = logoSyncFailures ?? 1
+            return isEnglish
+                ? "Journal synced. Brand logo sync incomplete (\(failures) failed)."
+                : "日记已同步，品牌图标同步未完成（\(failures) 项失败）。"
         case .synced:
             var pulledPartsZH: [String] = []
             var pulledPartsEN: [String] = []
@@ -291,8 +298,9 @@ enum CloudSyncService {
         )
 
         let anyChange = needWriteLocal || needWriteRemote || logoSync.pulled > 0 || logoSync.pushed > 0
+        let status: CloudSyncStatus = logoSync.failed > 0 ? .partial : (anyChange ? .synced : .upToDate)
         return CloudSyncResult(
-            status: anyChange ? .synced : .upToDate,
+            status: status,
             syncedAt: nowISO,
             entriesAdded: merge.entriesAdded,
             entriesUpdated: merge.entriesUpdated,
@@ -304,7 +312,8 @@ enum CloudSyncService {
             logosPulled: logoSync.pulled,
             logosPushed: logoSync.pushed,
             localDidChange: needWriteLocal,
-            remoteDidChange: needWriteRemote
+            remoteDidChange: needWriteRemote,
+            logoSyncFailures: logoSync.failed > 0 ? logoSync.failed : nil
         )
     }
 
@@ -582,37 +591,40 @@ enum CloudSyncService {
 
     // MARK: - CustomLogos/ 双向增量同步
 
-    static func syncCustomLogos(
+    private static func syncCustomLogos(
         localDataDir: URL,
         cloudSyncDir: URL
-    ) -> (pulled: Int, pushed: Int) {
+    ) -> (pulled: Int, pushed: Int, failed: Int) {
         let localLogosDir = localDataDir.appendingPathComponent("CustomLogos", isDirectory: true)
         let remoteLogosDir = cloudSyncDir.appendingPathComponent("CustomLogos", isDirectory: true)
 
-        let localFiles = scanLogoFilesByStem(in: localLogosDir)
-        let remoteFiles = scanLogoFilesByStem(in: remoteLogosDir)
-
-        guard !localFiles.isEmpty || !remoteFiles.isEmpty else {
-            return (0, 0)
+        let localFiles: [String: LogoFileRecord]
+        let remoteFiles: [String: LogoFileRecord]
+        do {
+            localFiles = try scanLogoFilesByStem(in: localLogosDir)
+            remoteFiles = try scanLogoFilesByStem(in: remoteLogosDir)
+        } catch {
+            return (0, 0, 1)
         }
 
         var pulled = 0
         var pushed = 0
+        var failed = 0
         let allStems = Set(localFiles.keys).union(remoteFiles.keys)
 
         for stem in allStems {
+            let source: URL
+            let targetDir: URL
+            let isPull: Bool
             switch (localFiles[stem], remoteFiles[stem]) {
             case (let localFile?, nil):
-                if copyLogoAtomically(from: localFile.url, toDir: remoteLogosDir, replacingStem: stem) {
-                    pushed += 1
-                }
+                (source, targetDir, isPull) = (localFile.url, remoteLogosDir, false)
             case (nil, let remoteFile?):
-                if copyLogoAtomically(from: remoteFile.url, toDir: localLogosDir, replacingStem: stem) {
-                    pulled += 1
-                }
+                (source, targetDir, isPull) = (remoteFile.url, localLogosDir, true)
             case (let localFile?, let remoteFile?):
                 guard let localData = try? Data(contentsOf: localFile.url),
                       let remoteData = try? Data(contentsOf: remoteFile.url) else {
+                    failed += 1
                     continue
                 }
                 if localData == remoteData {
@@ -620,20 +632,26 @@ enum CloudSyncService {
                 }
                 // 仅当修改时间差超过 1 秒时覆盖较旧一侧，避免云盘文件系统时间戳精度误差导致来回同步
                 if remoteFile.mtimeMs > localFile.mtimeMs + 1000 {
-                    if copyLogoAtomically(from: remoteFile.url, toDir: localLogosDir, replacingStem: stem) {
-                        pulled += 1
-                    }
+                    (source, targetDir, isPull) = (remoteFile.url, localLogosDir, true)
                 } else if localFile.mtimeMs > remoteFile.mtimeMs + 1000 {
-                    if copyLogoAtomically(from: localFile.url, toDir: remoteLogosDir, replacingStem: stem) {
-                        pushed += 1
-                    }
+                    (source, targetDir, isPull) = (localFile.url, remoteLogosDir, false)
+                } else {
+                    continue
                 }
             case (nil, nil):
-                break
+                continue
+            }
+
+            if !copyLogoAtomically(from: source, toDir: targetDir, replacingStem: stem) {
+                failed += 1
+            } else if isPull {
+                pulled += 1
+            } else {
+                pushed += 1
             }
         }
 
-        return (pulled, pushed)
+        return (pulled, pushed, failed)
     }
 
     private struct LogoFileRecord {
@@ -641,15 +659,16 @@ enum CloudSyncService {
         let mtimeMs: Int64
     }
 
-    private static func scanLogoFilesByStem(in dir: URL) -> [String: LogoFileRecord] {
+    private static func scanLogoFilesByStem(in dir: URL) throws -> [String: LogoFileRecord] {
         let fm = FileManager.default
-        var isDir: ObjCBool = false
-        guard fm.fileExists(atPath: dir.path, isDirectory: &isDir), isDir.boolValue,
-              let files = try? fm.contentsOfDirectory(
+        let files: [URL]
+        do {
+            files = try fm.contentsOfDirectory(
                 at: dir,
                 includingPropertiesForKeys: [.contentModificationDateKey, .fileSizeKey, .isRegularFileKey],
                 options: [.skipsHiddenFiles]
-              ) else {
+            )
+        } catch let error as CocoaError where error.code == .fileReadNoSuchFile || error.code == .fileNoSuchFile {
             return [:]
         }
 
@@ -659,8 +678,8 @@ enum CloudSyncService {
             if name.hasPrefix(".") || name.hasSuffix(".tmp") { continue }
             let ext = url.pathExtension.lowercased()
             guard logoExtensions.contains(ext) else { continue }
-            guard let vals = try? url.resourceValues(forKeys: [.contentModificationDateKey, .fileSizeKey, .isRegularFileKey]),
-                  vals.isRegularFile == true,
+            let vals = try url.resourceValues(forKeys: [.contentModificationDateKey, .fileSizeKey, .isRegularFileKey])
+            guard vals.isRegularFile == true,
                   let size = vals.fileSize, size > 0, UInt64(size) <= maxLogoBytes else {
                 continue
             }
