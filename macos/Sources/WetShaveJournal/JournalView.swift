@@ -53,6 +53,7 @@ struct JournalView: View {
 
     @State private var selectedEntryID: String?
     @State private var editingEntry: JournalEntry? = nil
+    @State private var sharingEntry: JournalEntry? = nil
     @State private var inspectingGearItem: GearItem? = nil
     @State private var entryToDelete: JournalEntry? = nil
     @State private var availableWidth: CGFloat = 900
@@ -296,10 +297,20 @@ struct JournalView: View {
                                     } label: {
                                         Label(L10n.t("编辑", "Edit"), systemImage: "pencil")
                                     }
-                                    Button {
-                                        copySOTD(entry)
+                                    Menu {
+                                        ForEach(SOTDTextExportFormat.allCases) { format in
+                                            Button(format.menuTitle) {
+                                                copySOTD(entry, format: format)
+                                            }
+                                        }
                                     } label: {
-                                        Label(L10n.t("复制 SOTD", "Copy SOTD"), systemImage: "doc.on.doc")
+                                        Label(L10n.t("复制文案", "Copy Text"), systemImage: "doc.on.doc")
+                                    }
+                                    Button {
+                                        selectedEntryID = entry.id
+                                        sharingEntry = entry
+                                    } label: {
+                                        Label(L10n.t("生成分享图", "Share Card"), systemImage: "photo.artframe")
                                     }
                                     Divider()
                                     Button(role: .destructive) {
@@ -332,7 +343,8 @@ struct JournalView: View {
             EntryDetailPane(
                 entry: entry,
                 onBackToList: showBackButton ? { compactShowingDetail = false } : nil,
-                onCopySOTD: { copySOTD(entry) },
+                onCopySOTD: { format in copySOTD(entry, format: format) },
+                onOpenShareCard: { sharingEntry = entry },
                 onEdit: { editingEntry = entry },
                 onDelete: { entryToDelete = entry },
                 onInspectGear: { inspectingGearItem = $0 },
@@ -413,6 +425,10 @@ struct JournalView: View {
             EntryEditorSheet(editingEntry: entry)
                 .environmentObject(store)
         }
+        .sheet(item: $sharingEntry) { entry in
+            SOTDShareSheet(entry: entry)
+                .environmentObject(store)
+        }
         .sheet(item: $inspectingGearItem) { item in
             GearEditorSheet(item: item, defaultCategory: item.category)
                 .environmentObject(store)
@@ -483,11 +499,11 @@ struct JournalView: View {
         scrollRequestToken = UUID()
     }
 
-    private func copySOTD(_ entry: JournalEntry) {
-        let text = store.formatSOTDForSharing(entry)
+    private func copySOTD(_ entry: JournalEntry, format: SOTDTextExportFormat = .standard) {
+        let text = store.formatSOTDForSharing(entry, format: format, includeFreeNote: false)
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(text, forType: .string)
-        store.showToast(L10n.t("已复制 SOTD 到剪贴板", "SOTD copied to clipboard"), isLoading: false)
+        store.showToast(format.copiedToast, isLoading: false)
     }
 }
 
@@ -636,7 +652,8 @@ private struct EntryDetailPane: View {
 
     let entry: JournalEntry
     var onBackToList: (() -> Void)? = nil
-    let onCopySOTD: () -> Void
+    let onCopySOTD: (SOTDTextExportFormat) -> Void
+    let onOpenShareCard: () -> Void
     let onEdit: () -> Void
     let onDelete: () -> Void
     let onInspectGear: (GearItem) -> Void
@@ -673,14 +690,29 @@ private struct EntryDetailPane: View {
     @ViewBuilder
     private var detailActionButtons: some View {
         HStack(spacing: 7) {
-            Button(action: onCopySOTD) {
+            Menu {
+                ForEach(SOTDTextExportFormat.allCases) { format in
+                    Button(format.menuTitle) {
+                        onCopySOTD(format)
+                    }
+                }
+            } label: {
                 Label(L10n.t("复制", "Copy"), systemImage: "doc.on.doc")
+                    .font(.system(size: 13.5, weight: .medium))
+                    .lineLimit(1)
+            }
+            .menuStyle(.borderedButton)
+            .fixedSize()
+            .help(L10n.t("选择 4 种文案格式复制（默认省略个人备注）", "Copy SOTD text in 4 formats (omits personal notes by default)"))
+
+            Button(action: onOpenShareCard) {
+                Label(L10n.t("生成分享图", "Share Card"), systemImage: "photo.artframe")
                     .font(.system(size: 13.5, weight: .medium))
                     .lineLimit(1)
             }
             .buttonStyle(.bordered)
             .fixedSize()
-            .help(L10n.t("复制 SOTD", "Copy SOTD"))
+            .help(L10n.t("预览并导出杂志风 SOTD 分享图", "Preview and export magazine-style SOTD share card"))
 
             Button(action: onEdit) {
                 Label(L10n.t("编辑", "Edit"), systemImage: "pencil")

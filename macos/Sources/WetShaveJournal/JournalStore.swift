@@ -920,19 +920,62 @@ final class JournalStore: ObservableObject {
         return executePlan(plan)
     }
 
-    // MARK: - 复制 SOTD 文本
+    // MARK: - 统一 4 格式 SOTD 文本导出（默认省略个人自由备注）
 
-    func formatSOTDForSharing(_ entry: JournalEntry) -> String {
+    func formatSOTDForSharing(
+        _ entry: JournalEntry,
+        format: SOTDTextExportFormat = .standard,
+        includeFreeNote: Bool = false
+    ) -> String {
         let isEn = L10n.isEnglish
-        var lines: [String] = []
-        lines.append(isEn ? "**SOTD · \(entry.date)**" : "SOTD · \(entry.date)")
-        lines.append("")
+        let useEnglishLabels = (format == .dfsBBCode || format == .redditMarkdown) ? true : (format == .xiaohongshu ? false : isEn)
 
-        func formatGearLine(category: GearCategory, raw: String) -> String {
+        struct ResolvedRow {
+            let category: GearCategory
+            let slotLabel: String
+            let baseName: String
+            let extras: [String]
+        }
+
+        func localizedLabel(for category: GearCategory, english: Bool) -> String {
+            if english {
+                switch category {
+                case .razor: return "Razor"
+                case .blade: return "Blade"
+                case .brush: return "Brush"
+                case .soap: return "Soap"
+                case .preShave: return "Pre-Shave"
+                case .afterShave: return "Aftershave"
+                case .bowl: return "Bowl"
+                }
+            } else {
+                switch category {
+                case .razor: return "剃须刀"
+                case .blade: return "刀片"
+                case .brush: return "剃须刷"
+                case .soap: return "剃须皂"
+                case .preShave: return "须前"
+                case .afterShave: return "须后"
+                case .bowl: return "剃须碗"
+                }
+            }
+        }
+
+        func displayBrand(_ raw: String, english: Bool) -> String {
+            guard english else { return raw }
+            switch raw {
+            case "仿刀": return "Clone"
+            case "品牌未注明", "无品牌": return "Unknown Brand"
+            default: return raw
+            }
+        }
+
+        func resolveRow(category: GearCategory, raw: String, index: Int, totalInCategory: Int) -> ResolvedRow {
             let (_, ov) = resolveGear(category: category, rawValue: raw)
-            let brand = L10n.brandDisplay(ov.brand)
+            let brand = displayBrand(ov.brand, english: useEnglishLabels)
             let model = ov.displayModel
-            let baseName = (brand == "Unknown Brand" || brand == "品牌未注明" || brand == "Clone" || brand == "仿刀")
+            let isGenericBrand = ov.brand.isEmpty || ov.brand == "品牌未注明" || ov.brand == "无品牌" || ov.brand == "仿刀"
+            let baseName = isGenericBrand
                 ? model
                 : (model.lowercased().hasPrefix(brand.lowercased()) ? model : "\(brand) \(model)")
 
@@ -943,60 +986,196 @@ final class JournalStore: ObservableObject {
             case .blade:
                 let parsed = GearKnowledgeBase.parseBladeUsage(raw)
                 if let u = parsed.useCount {
-                    extras.append(isEn ? L10n.ordinal(u) : "第 \(u) 次")
+                    extras.append(useEnglishLabels ? L10n.ordinal(u) : "第 \(u) 次")
                 }
             case .brush:
-                if let hb = ov.handleBrand, !hb.isEmpty { extras.append(L10n.handleTag(hb)) }
+                if let hb = ov.handleBrand, !hb.isEmpty {
+                    extras.append(useEnglishLabels ? "\(hb) Handle" : "\(hb) 柄")
+                }
                 extras.append(contentsOf: GearSpecFormatter.specTags(category: .brush, override: ov))
                 if let ks = ov.knotSize, !ks.isEmpty { extras.append(ks) }
             case .soap, .afterShave:
-                if ov.isSample == true { extras.append(L10n.t("小样", "Sample")) }
+                if ov.isSample == true { extras.append(useEnglishLabels ? "Sample" : "小样") }
             default:
                 break
             }
 
-            let detail = extras.isEmpty ? "" : (isEn ? " (\(extras.joined(separator: " · ")))" : "（\(extras.joined(separator: " · "))）")
-            return isEn
-                ? "* **\(category.singularName):** \(baseName)\(detail)"
-                : "• \(category.singularName)：\(baseName)\(detail)"
+            let baseLabel = localizedLabel(for: category, english: useEnglishLabels)
+            let slotLabel = totalInCategory > 1 ? "\(baseLabel) \(index + 1)" : baseLabel
+            return ResolvedRow(category: category, slotLabel: slotLabel, baseName: baseName, extras: extras)
         }
 
-        for r in entry.fieldValues(matching: ["剃须刀"]) { lines.append(formatGearLine(category: .razor, raw: r)) }
-        for b in entry.fieldValues(matching: ["刀片"]) { lines.append(formatGearLine(category: .blade, raw: b)) }
-        if !entry.brush.isEmpty { lines.append(formatGearLine(category: .brush, raw: entry.brush)) }
-        if !entry.soap.isEmpty { lines.append(formatGearLine(category: .soap, raw: entry.soap)) }
-        if !entry.bowl.isEmpty { lines.append(formatGearLine(category: .bowl, raw: entry.bowl)) }
-        if !entry.preShave.isEmpty && entry.preShave != "无" { lines.append(formatGearLine(category: .preShave, raw: entry.preShave)) }
-        if !entry.afterShave.isEmpty && entry.afterShave != "无" { lines.append(formatGearLine(category: .afterShave, raw: entry.afterShave)) }
+        var rows: [ResolvedRow] = []
+        let razors = entry.fieldValues(matching: ["剃须刀"])
+        for (i, r) in razors.enumerated() {
+            rows.append(resolveRow(category: .razor, raw: r, index: i, totalInCategory: razors.count))
+        }
+        let blades = entry.fieldValues(matching: ["刀片"])
+        for (i, b) in blades.enumerated() {
+            rows.append(resolveRow(category: .blade, raw: b, index: i, totalInCategory: blades.count))
+        }
+        if !entry.brush.isEmpty {
+            rows.append(resolveRow(category: .brush, raw: entry.brush, index: 0, totalInCategory: 1))
+        }
+        if !entry.soap.isEmpty {
+            rows.append(resolveRow(category: .soap, raw: entry.soap, index: 0, totalInCategory: 1))
+        }
+        if !entry.bowl.isEmpty {
+            rows.append(resolveRow(category: .bowl, raw: entry.bowl, index: 0, totalInCategory: 1))
+        }
+        if !entry.preShave.isEmpty && entry.preShave != "无" {
+            rows.append(resolveRow(category: .preShave, raw: entry.preShave, index: 0, totalInCategory: 1))
+        }
+        if !entry.afterShave.isEmpty && entry.afterShave != "无" {
+            rows.append(resolveRow(category: .afterShave, raw: entry.afterShave, index: 0, totalInCategory: 1))
+        }
+
+        func localizedLoading(_ raw: String, english: Bool) -> String {
+            switch raw {
+            case "挖取": return english ? "Scoop" : "挖取"
+            case "刷取": return english ? "Brush Load" : "刷取"
+            case "涂抹", "涂取": return english ? "Apply" : "涂抹"
+            default: return raw
+            }
+        }
+        func localizedLathering(_ raw: String, english: Bool) -> String {
+            switch raw {
+            case "碗起": return english ? "Bowl Lather" : "碗起"
+            case "脸起": return english ? "Face Lather" : "脸起"
+            case "手起": return english ? "Hand Lather" : "手起"
+            default: return raw
+            }
+        }
+        func localizedPass(_ pass: ShavePassType, english: Bool) -> String {
+            if english {
+                switch pass {
+                case .wtg: return "WTG"
+                case .xtg: return "XTG"
+                case .atg: return "ATG"
+                case .pickup: return "Pickup"
+                }
+            }
+            return pass.rawValue
+        }
+        func localizedIrritation(_ irr: IrritationLevel, english: Bool) -> String {
+            if english {
+                switch irr {
+                case .painless: return "Painless"
+                case .mild: return "Mild"
+                case .stinging: return "Stinging"
+                }
+            }
+            return irr.rawValue
+        }
 
         var prepParts: [String] = []
-        if !entry.loadingMethod.isEmpty { prepParts.append(L10n.loadingDisplay(entry.loadingMethod)) }
-        if !entry.pureLatheringMethod.isEmpty { prepParts.append(L10n.latheringDisplay(entry.pureLatheringMethod)) }
-        if entry.hotTowel { prepParts.append(L10n.t("热敷", "Hot Towel")) }
-        if entry.afterShower.hasPrefix("是") { prepParts.append(L10n.t("浴后", "Post-Shower")) }
-        if entry.alum.hasPrefix("是") { prepParts.append(L10n.t("明矾", "Alum")) }
-        if !prepParts.isEmpty {
-            lines.append(isEn ? "* **Prep & Lather:** \(prepParts.joined(separator: " · "))" : "• 流程：\(prepParts.joined(separator: " · "))")
-        }
+        if !entry.loadingMethod.isEmpty { prepParts.append(localizedLoading(entry.loadingMethod, english: useEnglishLabels)) }
+        if !entry.pureLatheringMethod.isEmpty { prepParts.append(localizedLathering(entry.pureLatheringMethod, english: useEnglishLabels)) }
+        if entry.hotTowel { prepParts.append(useEnglishLabels ? "Hot Towel" : "热敷") }
+        if entry.afterShower.hasPrefix("是") { prepParts.append(useEnglishLabels ? "Post-Shower" : "浴后") }
+        if entry.alum.hasPrefix("是") { prepParts.append(useEnglishLabels ? "Alum" : "明矾") }
 
         let proc = parsedProcess(for: entry)
         var passParts: [String] = []
         if !proc.passes.isEmpty {
             let passStr = proc.passes.map { step in
-                if step.setting.isEmpty { return step.pass.displayName }
-                return isEn ? "\(step.pass.displayName) (#\(step.setting))" : "\(step.pass.displayName)(\(step.setting)档)"
-            }.joined(separator: isEn ? ", " : " / ")
+                let name = localizedPass(step.pass, english: useEnglishLabels)
+                if step.setting.isEmpty { return name }
+                return useEnglishLabels ? "\(name) (#\(step.setting))" : "\(name)(\(step.setting)档)"
+            }.joined(separator: useEnglishLabels ? ", " : " / ")
             passParts.append(passStr)
         }
-        if let irr = proc.irritation { passParts.append(irr.displayName) }
-        if let res = proc.result { passParts.append(res.displayName) }
-        if !proc.note.isEmpty { passParts.append(proc.note) }
-
-        if !passParts.isEmpty {
-            lines.append(isEn ? "* **Result:** \(passParts.joined(separator: " · "))" : "• 过程：\(passParts.joined(separator: " · "))")
+        if let irr = proc.irritation { passParts.append(localizedIrritation(irr, english: useEnglishLabels)) }
+        if let res = proc.result { passParts.append(res.rawValue) }
+        if includeFreeNote, !proc.note.isEmpty {
+            passParts.append(proc.note)
         }
 
-        return lines.joined(separator: "\n")
+        switch format {
+        case .standard:
+            var lines: [String] = []
+            lines.append(useEnglishLabels ? "**SOTD · \(entry.date)**" : "SOTD · \(entry.date)")
+            lines.append("")
+            for row in rows {
+                let detail = row.extras.isEmpty ? "" : (useEnglishLabels ? " (\(row.extras.joined(separator: " · ")))" : "（\(row.extras.joined(separator: " · "))）")
+                lines.append(useEnglishLabels ? "* **\(row.slotLabel):** \(row.baseName)\(detail)" : "• \(row.slotLabel)：\(row.baseName)\(detail)")
+            }
+            if !prepParts.isEmpty {
+                lines.append(useEnglishLabels ? "* **Prep & Lather:** \(prepParts.joined(separator: " · "))" : "• 流程：\(prepParts.joined(separator: " · "))")
+            }
+            if !passParts.isEmpty {
+                lines.append(useEnglishLabels ? "* **Result:** \(passParts.joined(separator: " · "))" : "• 过程：\(passParts.joined(separator: " · "))")
+            }
+            return lines.joined(separator: "\n")
+
+        case .xiaohongshu:
+            func emoji(for cat: GearCategory) -> String {
+                switch cat {
+                case .razor: return "⚙️"
+                case .blade: return "🔪"
+                case .brush: return "🖌️"
+                case .soap: return "🧼"
+                case .bowl: return "🥣"
+                case .preShave: return "🧴"
+                case .afterShave: return "💧"
+                }
+            }
+            var lines: [String] = []
+            lines.append("🪒 今日湿剃 SOTD · \(entry.date)")
+            lines.append("")
+            for row in rows {
+                let detail = row.extras.isEmpty ? "" : "（\(row.extras.joined(separator: " · "))）"
+                lines.append("\(emoji(for: row.category)) \(row.slotLabel)：\(row.baseName)\(detail)")
+            }
+            if !prepParts.isEmpty || !passParts.isEmpty {
+                lines.append("")
+            }
+            if !prepParts.isEmpty {
+                lines.append("🫧 流程：\(prepParts.joined(separator: " · "))")
+            }
+            if !passParts.isEmpty {
+                lines.append("✨ 体验：\(passParts.joined(separator: " · "))")
+            }
+            lines.append("")
+            lines.append("#湿剃 #SOTD #男士理容")
+            return lines.joined(separator: "\n")
+
+        case .dfsBBCode:
+            var lines: [String] = []
+            lines.append("[b]SOTD - \(SOTDTextEscaper.escapeBBCode(entry.date))[/b]")
+            lines.append("")
+            lines.append("[list]")
+            for row in rows {
+                let safeName = SOTDTextEscaper.escapeBBCode(row.baseName)
+                let detail = row.extras.isEmpty ? "" : " (\(SOTDTextEscaper.escapeBBCode(row.extras.joined(separator: " · "))))"
+                lines.append("[*][b]\(row.slotLabel):[/b] \(safeName)\(detail)")
+            }
+            if !prepParts.isEmpty {
+                lines.append("[*][b]Prep & Lather:[/b] \(SOTDTextEscaper.escapeBBCode(prepParts.joined(separator: " · ")))")
+            }
+            if !passParts.isEmpty {
+                lines.append("[*][b]Result:[/b] \(SOTDTextEscaper.escapeBBCode(passParts.joined(separator: " · ")))")
+            }
+            lines.append("[/list]")
+            return lines.joined(separator: "\n")
+
+        case .redditMarkdown:
+            var lines: [String] = []
+            lines.append("**SOTD - \(SOTDTextEscaper.escapeMarkdown(entry.date))**")
+            lines.append("")
+            for row in rows {
+                let safeName = SOTDTextEscaper.escapeMarkdown(row.baseName)
+                let detail = row.extras.isEmpty ? "" : " (\(SOTDTextEscaper.escapeMarkdown(row.extras.joined(separator: " · "))))"
+                lines.append("* **\(row.slotLabel):** \(safeName)\(detail)")
+            }
+            if !prepParts.isEmpty {
+                lines.append("* **Prep & Lather:** \(SOTDTextEscaper.escapeMarkdown(prepParts.joined(separator: " · ")))")
+            }
+            if !passParts.isEmpty {
+                lines.append("* **Result:** \(SOTDTextEscaper.escapeMarkdown(passParts.joined(separator: " · ")))")
+            }
+            return lines.joined(separator: "\n")
+        }
     }
 
     // MARK: - 批量识别待确认器材
