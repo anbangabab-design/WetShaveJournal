@@ -7,7 +7,7 @@ struct GearSilhouetteView: View {
     let category: GearCategory
     var razorType: RazorType? = nil
     var bladeType: BladeType? = nil
-    var size: CGFloat = 68
+    var size: CGFloat = 60
 
     var body: some View {
         GearSilhouetteShape(
@@ -16,7 +16,7 @@ struct GearSilhouetteView: View {
             bladeType: bladeType
         )
         .fill(
-            scheme == .dark ? Color.white.opacity(0.075) : Color.primary.opacity(0.055),
+            scheme == .dark ? Color.white.opacity(0.17) : Color.primary.opacity(0.15),
             style: FillStyle(eoFill: true)
         )
         .frame(width: size, height: size)
@@ -42,22 +42,146 @@ struct GearSilhouetteShape: Shape {
         case .blade:
             raw = bladePath(type: bladeType)
         case .razor:
-            raw = razorPath(type: razorType)
+            raw = appLogoStraightRazorPath()
         case .brush:
-            raw = brushPath()
+            raw = chubbyBrushPath()
         case .soap:
-            raw = soapPath()
+            raw = soapTinPath()
         case .preShave:
-            raw = preShavePath()
+            raw = preShaveDropperPath()
         case .afterShave:
-            raw = afterShavePath()
+            raw = vintageSplashBottlePath()
         case .bowl:
-            raw = bowlPath()
+            raw = latherBowlPath()
         }
 
         let transform = CGAffineTransform(translationX: ox, y: oy)
             .scaledBy(x: scale, y: scale)
         return raw.applying(transform)
+    }
+
+    // MARK: - 剃须刀：1:1 复刻 App Logo 经典折叠直剃剪影
+
+    private func appLogoStraightRazorPath() -> Path {
+        var p = Path()
+
+        // 上方展开刀身（圆角刀头 + 利落刀脊/刀刃 + 收肩细颈 + 优雅弯曲唐尾）
+        p.move(to: CGPoint(x: 34.5, y: 17.5))
+        p.addQuadCurve(to: CGPoint(x: 45.5, y: 14.5), control: CGPoint(x: 40.5, y: 12.0))
+        p.addQuadCurve(to: CGPoint(x: 49.5, y: 19.0), control: CGPoint(x: 48.0, y: 16.0))
+        // 刀脊向右下方斜伸
+        p.addLine(to: CGPoint(x: 70.5, y: 49.0))
+        p.addQuadCurve(to: CGPoint(x: 71.5, y: 52.5), control: CGPoint(x: 71.6, y: 50.6))
+        // 细颈伸向枢轴
+        p.addLine(to: CGPoint(x: 80.2, y: 66.2))
+        // 留出与护柄的极细负空间后，唐尾从枢轴后下方优雅勾起
+        p.addLine(to: CGPoint(x: 74.6, y: 65.4))
+        p.addLine(to: CGPoint(x: 66.2, y: 53.5))
+        // 刀跟内收肩部
+        p.addQuadCurve(to: CGPoint(x: 59.0, y: 55.2), control: CGPoint(x: 63.0, y: 53.0))
+        p.addQuadCurve(to: CGPoint(x: 55.0, y: 52.2), control: CGPoint(x: 56.5, y: 55.5))
+        // 刀刃回拉至圆头
+        p.addLine(to: CGPoint(x: 32.8, y: 24.0))
+        p.addQuadCurve(to: CGPoint(x: 34.5, y: 17.5), control: CGPoint(x: 30.2, y: 20.6))
+        p.closeSubpath()
+
+        // 弯曲唐尾（从枢轴右下方优雅外弯）
+        p.move(to: CGPoint(x: 84.0, y: 74.2))
+        p.addQuadCurve(to: CGPoint(x: 92.8, y: 80.8), control: CGPoint(x: 87.2, y: 79.8))
+        p.addQuadCurve(to: CGPoint(x: 91.8, y: 83.4), control: CGPoint(x: 94.2, y: 82.0))
+        p.addQuadCurve(to: CGPoint(x: 79.5, y: 76.2), control: CGPoint(x: 85.0, y: 84.0))
+        p.closeSubpath()
+
+        // 下方弧形护柄（优雅弧度，左宽圆尾 → 右侧枢轴圆端）
+        p.move(to: CGPoint(x: 11.5, y: 52.0))
+        p.addQuadCurve(to: CGPoint(x: 18.8, y: 46.8), control: CGPoint(x: 13.5, y: 46.8))
+        p.addCurve(
+            to: CGPoint(x: 81.2, y: 67.6),
+            control1: CGPoint(x: 36.5, y: 50.8),
+            control2: CGPoint(x: 56.5, y: 64.5)
+        )
+        p.addQuadCurve(to: CGPoint(x: 84.8, y: 72.2), control: CGPoint(x: 84.8, y: 68.8))
+        p.addQuadCurve(to: CGPoint(x: 79.2, y: 76.4), control: CGPoint(x: 84.5, y: 76.2))
+        p.addCurve(
+            to: CGPoint(x: 14.2, y: 58.6),
+            control1: CGPoint(x: 52.0, y: 76.0),
+            control2: CGPoint(x: 28.0, y: 67.0)
+        )
+        p.addQuadCurve(to: CGPoint(x: 11.5, y: 52.0), control: CGPoint(x: 9.8, y: 55.6))
+        p.closeSubpath()
+
+        // 枢轴铆钉圆孔（even-odd 镂空）
+        p.addEllipse(in: CGRect(x: 77.6, y: 69.8, width: 3.8, height: 3.8))
+        return p
+    }
+
+    // MARK: - 剃须刷：经典传统扇形大毛结 + 车床束腰底座（参考 Simpson / Semogue 经典轮廓）
+
+    private func chubbyBrushPath() -> Path {
+        var p = Path()
+
+        // 上半部：经典上阔下收的扇形蓬松毛结（一眼识别为剃须刷毛，绝不似蘑菇）
+        p.move(to: CGPoint(x: 34.0, y: 49.0))
+        // 左侧斜向外展至毛结肩部
+        p.addCurve(
+            to: CGPoint(x: 20.5, y: 20.5),
+            control1: CGPoint(x: 27.5, y: 40.5),
+            control2: CGPoint(x: 19.5, y: 31.0)
+        )
+        // 宽阔柔弧刷毛顶面（典型扇形/混合毛型）
+        p.addCurve(
+            to: CGPoint(x: 50.0, y: 11.5),
+            control1: CGPoint(x: 22.0, y: 13.5),
+            control2: CGPoint(x: 35.0, y: 11.5)
+        )
+        p.addCurve(
+            to: CGPoint(x: 79.5, y: 20.5),
+            control1: CGPoint(x: 65.0, y: 11.5),
+            control2: CGPoint(x: 78.0, y: 13.5)
+        )
+        // 右侧斜向收拢至毛结根部
+        p.addCurve(
+            to: CGPoint(x: 66.0, y: 49.0),
+            control1: CGPoint(x: 80.5, y: 31.0),
+            control2: CGPoint(x: 72.5, y: 40.5)
+        )
+        p.closeSubpath()
+
+        // 两条纵向细微刷毛纹理镂空（自顶向根收拢，立刻强化「毛束」质感）
+        p.move(to: CGPoint(x: 39.5, y: 17.0))
+        p.addQuadCurve(to: CGPoint(x: 42.5, y: 42.5), control: CGPoint(x: 40.0, y: 30.0))
+        p.addQuadCurve(to: CGPoint(x: 44.2, y: 42.5), control: CGPoint(x: 43.3, y: 43.2))
+        p.addQuadCurve(to: CGPoint(x: 41.8, y: 17.0), control: CGPoint(x: 42.0, y: 30.0))
+        p.closeSubpath()
+
+        p.move(to: CGPoint(x: 58.2, y: 17.0))
+        p.addQuadCurve(to: CGPoint(x: 55.8, y: 42.5), control: CGPoint(x: 58.0, y: 30.0))
+        p.addQuadCurve(to: CGPoint(x: 57.5, y: 42.5), control: CGPoint(x: 56.7, y: 43.2))
+        p.addQuadCurve(to: CGPoint(x: 60.5, y: 17.0), control: CGPoint(x: 60.0, y: 30.0))
+        p.closeSubpath()
+
+        // 下半部：经典车床旋制束腰手柄（领口环 + 优雅收腰 + 宽稳底座）
+        p.addRoundedRect(in: CGRect(x: 32.5, y: 52.0, width: 35.0, height: 5.0), cornerSize: CGSize(width: 2.5, height: 2.5))
+
+        p.move(to: CGPoint(x: 35.5, y: 58.5))
+        p.addLine(to: CGPoint(x: 64.5, y: 58.5))
+        // 右侧优雅内收腰线 → 外展饱满底托
+        p.addCurve(
+            to: CGPoint(x: 70.5, y: 84.0),
+            control1: CGPoint(x: 58.0, y: 67.5),
+            control2: CGPoint(x: 72.5, y: 74.5)
+        )
+        p.addQuadCurve(to: CGPoint(x: 65.5, y: 89.5), control: CGPoint(x: 70.5, y: 89.5))
+        p.addLine(to: CGPoint(x: 34.5, y: 89.5))
+        p.addQuadCurve(to: CGPoint(x: 29.5, y: 84.0), control: CGPoint(x: 29.5, y: 89.5))
+        p.addCurve(
+            to: CGPoint(x: 35.5, y: 58.5),
+            control1: CGPoint(x: 27.5, y: 74.5),
+            control2: CGPoint(x: 42.0, y: 67.5)
+        )
+        p.closeSubpath()
+
+        return p
     }
 
     // MARK: - 刀片子类（DE / AC / GEM / Injector / 盒刀头 / 其他）
@@ -79,333 +203,370 @@ struct GearSilhouetteShape: Shape {
         }
     }
 
-    /// DE 双面刀片：经典四角缺口 + 中央镂空槽（even-odd 挖空）
+    /// 经典 DE 双面刀片：比例饱满舒展、清晰四角内切 + 大面积标准定位中槽
     private func deBladePath() -> Path {
         var p = Path()
-        // 外轮廓（带四角内切与左右端凹口）
-        p.move(to: CGPoint(x: 16, y: 27))
-        p.addLine(to: CGPoint(x: 84, y: 27))
-        p.addLine(to: CGPoint(x: 84, y: 34))
-        p.addLine(to: CGPoint(x: 91, y: 34))
-        p.addLine(to: CGPoint(x: 91, y: 44))
-        p.addLine(to: CGPoint(x: 87, y: 44))
-        p.addLine(to: CGPoint(x: 87, y: 56))
-        p.addLine(to: CGPoint(x: 91, y: 56))
-        p.addLine(to: CGPoint(x: 91, y: 66))
-        p.addLine(to: CGPoint(x: 84, y: 66))
-        p.addLine(to: CGPoint(x: 84, y: 73))
-        p.addLine(to: CGPoint(x: 16, y: 73))
-        p.addLine(to: CGPoint(x: 16, y: 66))
-        p.addLine(to: CGPoint(x: 9, y: 66))
-        p.addLine(to: CGPoint(x: 9, y: 56))
-        p.addLine(to: CGPoint(x: 13, y: 56))
-        p.addLine(to: CGPoint(x: 13, y: 44))
-        p.addLine(to: CGPoint(x: 9, y: 44))
-        p.addLine(to: CGPoint(x: 9, y: 34))
-        p.addLine(to: CGPoint(x: 16, y: 34))
+        p.move(to: CGPoint(x: 16, y: 23))
+        p.addLine(to: CGPoint(x: 84, y: 23))
+        p.addLine(to: CGPoint(x: 84, y: 31))
+        p.addLine(to: CGPoint(x: 92, y: 31))
+        p.addLine(to: CGPoint(x: 92, y: 44))
+        p.addLine(to: CGPoint(x: 86, y: 44))
+        p.addLine(to: CGPoint(x: 86, y: 56))
+        p.addLine(to: CGPoint(x: 92, y: 56))
+        p.addLine(to: CGPoint(x: 92, y: 69))
+        p.addLine(to: CGPoint(x: 84, y: 69))
+        p.addLine(to: CGPoint(x: 84, y: 77))
+        p.addLine(to: CGPoint(x: 16, y: 77))
+        p.addLine(to: CGPoint(x: 16, y: 69))
+        p.addLine(to: CGPoint(x: 8, y: 69))
+        p.addLine(to: CGPoint(x: 8, y: 56))
+        p.addLine(to: CGPoint(x: 14, y: 56))
+        p.addLine(to: CGPoint(x: 14, y: 44))
+        p.addLine(to: CGPoint(x: 8, y: 44))
+        p.addLine(to: CGPoint(x: 8, y: 31))
+        p.addLine(to: CGPoint(x: 16, y: 31))
         p.closeSubpath()
 
-        // 中央镂空主槽（横向连槽 + 左右定位圆 + 中央菱形柱孔）
-        p.addRoundedRect(in: CGRect(x: 24, y: 47, width: 52, height: 6), cornerSize: CGSize(width: 3, height: 3))
-        p.addEllipse(in: CGRect(x: 26, y: 43, width: 14, height: 14))
-        p.addEllipse(in: CGRect(x: 60, y: 43, width: 14, height: 14))
-        p.addRoundedRect(in: CGRect(x: 45, y: 41, width: 10, height: 18), cornerSize: CGSize(width: 3, height: 3))
+        // 清晰的一体式中轴镂空槽（不互相重叠导致 even-odd 反转）
+        p.move(to: CGPoint(x: 24, y: 46))
+        p.addLine(to: CGPoint(x: 31, y: 46))
+        p.addLine(to: CGPoint(x: 31, y: 42))
+        p.addLine(to: CGPoint(x: 41, y: 42))
+        p.addLine(to: CGPoint(x: 41, y: 46))
+        p.addLine(to: CGPoint(x: 45, y: 46))
+        p.addLine(to: CGPoint(x: 45, y: 39))
+        p.addLine(to: CGPoint(x: 55, y: 39))
+        p.addLine(to: CGPoint(x: 55, y: 46))
+        p.addLine(to: CGPoint(x: 59, y: 46))
+        p.addLine(to: CGPoint(x: 59, y: 42))
+        p.addLine(to: CGPoint(x: 69, y: 42))
+        p.addLine(to: CGPoint(x: 69, y: 46))
+        p.addLine(to: CGPoint(x: 76, y: 46))
+        p.addLine(to: CGPoint(x: 76, y: 54))
+        p.addLine(to: CGPoint(x: 69, y: 54))
+        p.addLine(to: CGPoint(x: 69, y: 58))
+        p.addLine(to: CGPoint(x: 59, y: 58))
+        p.addLine(to: CGPoint(x: 59, y: 54))
+        p.addLine(to: CGPoint(x: 55, y: 54))
+        p.addLine(to: CGPoint(x: 55, y: 61))
+        p.addLine(to: CGPoint(x: 45, y: 61))
+        p.addLine(to: CGPoint(x: 45, y: 54))
+        p.addLine(to: CGPoint(x: 41, y: 54))
+        p.addLine(to: CGPoint(x: 41, y: 58))
+        p.addLine(to: CGPoint(x: 31, y: 58))
+        p.addLine(to: CGPoint(x: 31, y: 54))
+        p.addLine(to: CGPoint(x: 24, y: 54))
+        p.closeSubpath()
         return p
     }
 
-    /// AC 艺术家单刃刀片：细长修身 + 三个定位孔
+    /// AC 艺术家单刃刀片：修长斜肩 + 三个醒目定位槽孔
     private func acBladePath() -> Path {
         var p = Path()
-        p.move(to: CGPoint(x: 10, y: 39))
-        p.addQuadCurve(to: CGPoint(x: 16, y: 36), control: CGPoint(x: 10, y: 36))
-        p.addLine(to: CGPoint(x: 84, y: 36))
-        p.addQuadCurve(to: CGPoint(x: 90, y: 39), control: CGPoint(x: 90, y: 36))
-        p.addLine(to: CGPoint(x: 92, y: 63))
-        p.addLine(to: CGPoint(x: 8, y: 63))
+        p.move(to: CGPoint(x: 11, y: 38))
+        p.addQuadCurve(to: CGPoint(x: 18, y: 34), control: CGPoint(x: 11, y: 34))
+        p.addLine(to: CGPoint(x: 82, y: 34))
+        p.addQuadCurve(to: CGPoint(x: 89, y: 38), control: CGPoint(x: 89, y: 34))
+        p.addLine(to: CGPoint(x: 92, y: 65))
+        p.addLine(to: CGPoint(x: 8, y: 65))
         p.closeSubpath()
 
-        // 三个定位孔/槽
-        p.addRoundedRect(in: CGRect(x: 21, y: 45, width: 10, height: 6), cornerSize: CGSize(width: 3, height: 3))
-        p.addRoundedRect(in: CGRect(x: 43, y: 45, width: 14, height: 6), cornerSize: CGSize(width: 3, height: 3))
-        p.addRoundedRect(in: CGRect(x: 69, y: 45, width: 10, height: 6), cornerSize: CGSize(width: 3, height: 3))
+        p.addRoundedRect(in: CGRect(x: 20, y: 44, width: 12, height: 8), cornerSize: CGSize(width: 4, height: 4))
+        p.addRoundedRect(in: CGRect(x: 42, y: 44, width: 16, height: 8), cornerSize: CGSize(width: 4, height: 4))
+        p.addRoundedRect(in: CGRect(x: 68, y: 44, width: 12, height: 8), cornerSize: CGSize(width: 4, height: 4))
         return p
     }
 
-    /// GEM 单刃刀片：顶部厚背脊包边 + 梯形侧肩缺口
+    /// GEM 单刃刀片：厚背脊包边 + 两侧标准梯形缺口 + 清晰圆孔
     private func gemBladePath() -> Path {
         var p = Path()
-        // 厚背脊包边
-        p.addRoundedRect(in: CGRect(x: 11, y: 27, width: 78, height: 13), cornerSize: CGSize(width: 3, height: 3))
-        // 刀身主体（带两侧定位缺口与底部刃口）
-        p.move(to: CGPoint(x: 15, y: 42))
-        p.addLine(to: CGPoint(x: 85, y: 42))
-        p.addLine(to: CGPoint(x: 85, y: 50))
+        p.addRoundedRect(in: CGRect(x: 10, y: 24, width: 80, height: 14), cornerSize: CGSize(width: 4, height: 4))
+        p.move(to: CGPoint(x: 14, y: 41))
+        p.addLine(to: CGPoint(x: 86, y: 41))
+        p.addLine(to: CGPoint(x: 86, y: 50))
         p.addLine(to: CGPoint(x: 80, y: 50))
-        p.addLine(to: CGPoint(x: 80, y: 57))
-        p.addLine(to: CGPoint(x: 87, y: 57))
-        p.addLine(to: CGPoint(x: 89, y: 73))
-        p.addLine(to: CGPoint(x: 11, y: 73))
-        p.addLine(to: CGPoint(x: 13, y: 57))
-        p.addLine(to: CGPoint(x: 20, y: 57))
+        p.addLine(to: CGPoint(x: 80, y: 58))
+        p.addLine(to: CGPoint(x: 88, y: 58))
+        p.addLine(to: CGPoint(x: 90, y: 76))
+        p.addLine(to: CGPoint(x: 10, y: 76))
+        p.addLine(to: CGPoint(x: 12, y: 58))
+        p.addLine(to: CGPoint(x: 20, y: 58))
         p.addLine(to: CGPoint(x: 20, y: 50))
-        p.addLine(to: CGPoint(x: 15, y: 50))
+        p.addLine(to: CGPoint(x: 14, y: 50))
         p.closeSubpath()
-
-        // 中央小定位孔
-        p.addEllipse(in: CGRect(x: 46, y: 50, width: 8, height: 8))
+        p.addEllipse(in: CGRect(x: 44, y: 49, width: 12, height: 12))
         return p
     }
 
-    /// Injector 注射式单刃刀片：窄长条 + 纵向狭长定位槽
+    /// Injector 注射式单刃刀片：长条刃身 + 中央狭长定位槽
     private func injectorBladePath() -> Path {
         var p = Path()
-        p.move(to: CGPoint(x: 10, y: 41))
-        p.addLine(to: CGPoint(x: 90, y: 41))
-        p.addLine(to: CGPoint(x: 92, y: 47))
-        p.addLine(to: CGPoint(x: 88, y: 47))
-        p.addLine(to: CGPoint(x: 88, y: 53))
-        p.addLine(to: CGPoint(x: 92, y: 53))
-        p.addLine(to: CGPoint(x: 90, y: 60))
-        p.addLine(to: CGPoint(x: 10, y: 60))
-        p.addLine(to: CGPoint(x: 8, y: 53))
-        p.addLine(to: CGPoint(x: 12, y: 53))
-        p.addLine(to: CGPoint(x: 12, y: 47))
-        p.addLine(to: CGPoint(x: 8, y: 47))
+        p.move(to: CGPoint(x: 10, y: 38))
+        p.addLine(to: CGPoint(x: 90, y: 38))
+        p.addLine(to: CGPoint(x: 92, y: 46))
+        p.addLine(to: CGPoint(x: 87, y: 46))
+        p.addLine(to: CGPoint(x: 87, y: 54))
+        p.addLine(to: CGPoint(x: 92, y: 54))
+        p.addLine(to: CGPoint(x: 90, y: 63))
+        p.addLine(to: CGPoint(x: 10, y: 63))
+        p.addLine(to: CGPoint(x: 8, y: 54))
+        p.addLine(to: CGPoint(x: 13, y: 54))
+        p.addLine(to: CGPoint(x: 13, y: 46))
+        p.addLine(to: CGPoint(x: 8, y: 46))
         p.closeSubpath()
-
-        p.addRoundedRect(in: CGRect(x: 26, y: 48, width: 48, height: 4.5), cornerSize: CGSize(width: 2.25, height: 2.25))
+        p.addRoundedRect(in: CGRect(x: 24, y: 47, width: 52, height: 6.5), cornerSize: CGSize(width: 3.25, height: 3.25))
         return p
     }
 
-    /// 盒刀头：多刃平行刀缝 + 底部卡扣接口
+    /// 盒刀头：多刃平行刀缝 + 底部卡扣
     private func cartridgeBladePath() -> Path {
         var p = Path()
-        p.addRoundedRect(in: CGRect(x: 13, y: 26, width: 74, height: 39), cornerSize: CGSize(width: 8, height: 8))
-        // 三道刀片镂空缝
-        p.addRoundedRect(in: CGRect(x: 21, y: 34, width: 58, height: 4.5), cornerSize: CGSize(width: 2, height: 2))
-        p.addRoundedRect(in: CGRect(x: 21, y: 43, width: 58, height: 4.5), cornerSize: CGSize(width: 2, height: 2))
-        p.addRoundedRect(in: CGRect(x: 21, y: 52, width: 58, height: 4.5), cornerSize: CGSize(width: 2, height: 2))
-        // 底部连接卡扣
-        p.addRoundedRect(in: CGRect(x: 41, y: 67, width: 18, height: 10), cornerSize: CGSize(width: 3, height: 3))
+        p.addRoundedRect(in: CGRect(x: 12, y: 24, width: 76, height: 42), cornerSize: CGSize(width: 9, height: 9))
+        p.addRoundedRect(in: CGRect(x: 20, y: 33, width: 60, height: 5), cornerSize: CGSize(width: 2.5, height: 2.5))
+        p.addRoundedRect(in: CGRect(x: 20, y: 42.5, width: 60, height: 5), cornerSize: CGSize(width: 2.5, height: 2.5))
+        p.addRoundedRect(in: CGRect(x: 20, y: 52, width: 60, height: 5), cornerSize: CGSize(width: 2.5, height: 2.5))
+        p.addRoundedRect(in: CGRect(x: 40, y: 69, width: 20, height: 10), cornerSize: CGSize(width: 3.5, height: 3.5))
         return p
     }
 
     /// 其他单刃刀片
     private func genericSingleEdgeBladePath() -> Path {
         var p = Path()
-        p.move(to: CGPoint(x: 16, y: 34))
-        p.addLine(to: CGPoint(x: 84, y: 34))
-        p.addLine(to: CGPoint(x: 90, y: 66))
-        p.addLine(to: CGPoint(x: 10, y: 66))
+        p.move(to: CGPoint(x: 14, y: 32))
+        p.addLine(to: CGPoint(x: 86, y: 32))
+        p.addLine(to: CGPoint(x: 91, y: 68))
+        p.addLine(to: CGPoint(x: 9, y: 68))
         p.closeSubpath()
-        p.addEllipse(in: CGRect(x: 45, y: 45, width: 10, height: 10))
+        p.addEllipse(in: CGRect(x: 44, y: 44, width: 12, height: 12))
         return p
     }
 
-    // MARK: - 剃须刀子类（安全刀 T 形 / 直剃与替刃 / 盒刀）
+    // MARK: - 剃须皂：经典扁圆手作剃须皂罐（螺旋宽盖沿 + 矮胖圆罐体 + 椭圆铭牌与起泡微点）
 
-    private func razorPath(type: RazorType?) -> Path {
-        switch type {
-        case .straight, .shavette:
-            return straightRazorPath()
-        case .cartridge:
-            return cartridgeRazorPath()
-        default:
-            return safetyRazorPath()
-        }
-    }
-
-    /// 经典 T 字形安全剃须刀
-    private func safetyRazorPath() -> Path {
+    private func soapTinPath() -> Path {
         var p = Path()
-        // 顶盖弧形刀头
-        p.move(to: CGPoint(x: 17, y: 20))
-        p.addQuadCurve(to: CGPoint(x: 83, y: 20), control: CGPoint(x: 50, y: 9))
-        p.addLine(to: CGPoint(x: 85, y: 26))
-        p.addQuadCurve(to: CGPoint(x: 80, y: 31), control: CGPoint(x: 85, y: 31))
-        p.addLine(to: CGPoint(x: 20, y: 31))
-        p.addQuadCurve(to: CGPoint(x: 15, y: 26), control: CGPoint(x: 15, y: 31))
+
+        // 顶部经典微旋开的扁圆螺旋盖（清晰完整圆盘顶面 + 螺纹厚盖沿）
+        p.addRoundedRect(in: CGRect(x: 11, y: 27, width: 78, height: 15), cornerSize: CGSize(width: 6.5, height: 6.5))
+        // 盖顶装饰凹槽线（强化「旋盖皂罐」立体结构）
+        p.addRoundedRect(in: CGRect(x: 20, y: 32, width: 60, height: 4.5), cornerSize: CGSize(width: 2.25, height: 2.25))
+
+        // 矮胖厚实的圆润皂罐主体（与盖沿留 3pt 清晰旋口缝）
+        p.move(to: CGPoint(x: 14.5, y: 45))
+        p.addLine(to: CGPoint(x: 85.5, y: 45))
+        p.addLine(to: CGPoint(x: 83.5, y: 74))
+        p.addQuadCurve(to: CGPoint(x: 73.0, y: 84), control: CGPoint(x: 83.0, y: 84))
+        p.addLine(to: CGPoint(x: 27.0, y: 84))
+        p.addQuadCurve(to: CGPoint(x: 16.5, y: 74), control: CGPoint(x: 17.0, y: 84))
         p.closeSubpath()
 
-        // 刀头颈部过渡
-        p.addRoundedRect(in: CGRect(x: 41, y: 33, width: 18, height: 6), cornerSize: CGSize(width: 2.5, height: 2.5))
+        // 正面经典手作皂复古椭圆铭牌镂空（带居中实心皂徽圆）
+        p.addEllipse(in: CGRect(x: 28, y: 53, width: 44, height: 22))
+        p.addEllipse(in: CGRect(x: 34, y: 57, width: 32, height: 14))
 
-        // 手柄主体（微收腰 + 底部配重尾帽）
-        p.move(to: CGPoint(x: 44, y: 41))
-        p.addLine(to: CGPoint(x: 56, y: 41))
-        p.addLine(to: CGPoint(x: 57.5, y: 82))
-        p.addQuadCurve(to: CGPoint(x: 59, y: 88), control: CGPoint(x: 59.5, y: 85))
-        p.addQuadCurve(to: CGPoint(x: 50, y: 93), control: CGPoint(x: 58, y: 93))
-        p.addQuadCurve(to: CGPoint(x: 41, y: 88), control: CGPoint(x: 42, y: 93))
-        p.addQuadCurve(to: CGPoint(x: 42.5, y: 82), control: CGPoint(x: 40.5, y: 85))
-        p.closeSubpath()
+        // 右上角轻盈双气泡点缀（柔和提示「起泡剃须皂」而非普通铁盒）
+        p.addEllipse(in: CGRect(x: 68, y: 12, width: 11, height: 11))
+        p.addEllipse(in: CGRect(x: 81, y: 17, width: 6.5, height: 6.5))
         return p
     }
 
-    /// 折叠直剃 / 替刃（展开呈 V 角度：上方刀身 + 下方刀柄）
-    private func straightRazorPath() -> Path {
+    // MARK: - 须前：精致药剂精油滴管瓶（橡胶吸头 + 螺纹环 + 圆肩玻璃瓶 + 醒目油滴镂空）
+
+    private func preShaveDropperPath() -> Path {
         var p = Path()
-        // 上方刀身（含尾柄唐勾与厚背刀刃）
-        p.move(to: CGPoint(x: 10, y: 40))
-        p.addQuadCurve(to: CGPoint(x: 22, y: 45), control: CGPoint(x: 14, y: 48))
-        p.addLine(to: CGPoint(x: 34, y: 39))
-        p.addLine(to: CGPoint(x: 84, y: 17))
-        p.addQuadCurve(to: CGPoint(x: 90, y: 24), control: CGPoint(x: 90, y: 18))
-        p.addLine(to: CGPoint(x: 91, y: 31))
-        p.addLine(to: CGPoint(x: 39, y: 50))
-        p.addQuadCurve(to: CGPoint(x: 24, y: 51), control: CGPoint(x: 31, y: 53))
-        p.addLine(to: CGPoint(x: 12, y: 45))
-        p.closeSubpath()
 
-        // 下方护柄（向右下展开，带枢轴圆孔）
-        p.move(to: CGPoint(x: 24, y: 55))
-        p.addQuadCurve(to: CGPoint(x: 33, y: 53), control: CGPoint(x: 27, y: 51))
-        p.addLine(to: CGPoint(x: 86, y: 74))
-        p.addQuadCurve(to: CGPoint(x: 82, y: 87), control: CGPoint(x: 92, y: 81))
-        p.addLine(to: CGPoint(x: 25, y: 63))
-        p.addQuadCurve(to: CGPoint(x: 24, y: 55), control: CGPoint(x: 20, y: 59))
-        p.closeSubpath()
-
-        // 枢轴定位铆钉孔
-        p.addEllipse(in: CGRect(x: 26, y: 55.5, width: 4.5, height: 4.5))
-        return p
-    }
-
-    /// 现代盒刀（倾角宽刀头 + 曲线人体工学手柄）
-    private func cartridgeRazorPath() -> Path {
-        var p = Path()
-        // 宽多刃刀头
-        p.addRoundedRect(in: CGRect(x: 22, y: 14, width: 56, height: 20), cornerSize: CGSize(width: 5, height: 5))
-        // 刀头内两道刃缝
-        p.addRoundedRect(in: CGRect(x: 28, y: 20, width: 44, height: 3), cornerSize: CGSize(width: 1.5, height: 1.5))
-        p.addRoundedRect(in: CGRect(x: 28, y: 26, width: 44, height: 3), cornerSize: CGSize(width: 1.5, height: 1.5))
-
-        // 摆动连接叉 + 曲线手柄
-        p.move(to: CGPoint(x: 42, y: 36))
-        p.addLine(to: CGPoint(x: 58, y: 36))
-        p.addLine(to: CGPoint(x: 55, y: 48))
-        p.addCurve(to: CGPoint(x: 58, y: 82), control1: CGPoint(x: 59, y: 60), control2: CGPoint(x: 60, y: 72))
-        p.addQuadCurve(to: CGPoint(x: 50, y: 92), control: CGPoint(x: 56, y: 92))
-        p.addQuadCurve(to: CGPoint(x: 42, y: 82), control: CGPoint(x: 44, y: 92))
-        p.addCurve(to: CGPoint(x: 45, y: 48), control1: CGPoint(x: 40, y: 72), control2: CGPoint(x: 41, y: 60))
-        p.closeSubpath()
-        return p
-    }
-
-    // MARK: - 剃须刷 / 剃须皂 / 须前 / 须后 / 剃须碗
-
-    /// 剃须刷：饱满圆拱刷毛 + 束腰手柄底座
-    private func brushPath() -> Path {
-        var p = Path()
-        // 蓬松圆拱毛结
-        p.move(to: CGPoint(x: 31, y: 50))
+        // 顶部滴管胶头
+        p.move(to: CGPoint(x: 43.5, y: 25.0))
+        p.addLine(to: CGPoint(x: 43.5, y: 15.5))
         p.addCurve(
-            to: CGPoint(x: 50, y: 11),
-            control1: CGPoint(x: 16, y: 35),
-            control2: CGPoint(x: 26, y: 11)
+            to: CGPoint(x: 56.5, y: 15.5),
+            control1: CGPoint(x: 43.5, y: 9.5),
+            control2: CGPoint(x: 56.5, y: 9.5)
         )
+        p.addLine(to: CGPoint(x: 56.5, y: 25.0))
+        p.closeSubpath()
+
+        // 螺纹瓶盖环
+        p.addRoundedRect(in: CGRect(x: 36.5, y: 27.5, width: 27.0, height: 8.0), cornerSize: CGSize(width: 3.0, height: 3.0))
+
+        // 经典圆肩药剂瓶身
+        p.move(to: CGPoint(x: 40.0, y: 38.0))
+        p.addLine(to: CGPoint(x: 60.0, y: 38.0))
         p.addCurve(
-            to: CGPoint(x: 69, y: 50),
-            control1: CGPoint(x: 74, y: 11),
-            control2: CGPoint(x: 84, y: 35)
+            to: CGPoint(x: 74.0, y: 55.0),
+            control1: CGPoint(x: 70.0, y: 41.0),
+            control2: CGPoint(x: 74.0, y: 47.0)
+        )
+        p.addLine(to: CGPoint(x: 74.0, y: 82.0))
+        p.addQuadCurve(to: CGPoint(x: 66.0, y: 90.0), control: CGPoint(x: 74.0, y: 90.0))
+        p.addLine(to: CGPoint(x: 34.0, y: 90.0))
+        p.addQuadCurve(to: CGPoint(x: 26.0, y: 82.0), control: CGPoint(x: 26.0, y: 90.0))
+        p.addLine(to: CGPoint(x: 26.0, y: 55.0))
+        p.addCurve(
+            to: CGPoint(x: 40.0, y: 38.0),
+            control1: CGPoint(x: 26.0, y: 47.0),
+            control2: CGPoint(x: 30.0, y: 41.0)
         )
         p.closeSubpath()
 
-        // 束腰经典手柄
-        p.move(to: CGPoint(x: 33, y: 54))
-        p.addLine(to: CGPoint(x: 67, y: 54))
+        // 居中清晰精油水滴镂空
+        p.move(to: CGPoint(x: 50.0, y: 51.0))
         p.addCurve(
-            to: CGPoint(x: 68, y: 88),
-            control1: CGPoint(x: 59, y: 66),
-            control2: CGPoint(x: 72, y: 76)
+            to: CGPoint(x: 60.0, y: 69.5),
+            control1: CGPoint(x: 56.5, y: 59.5),
+            control2: CGPoint(x: 60.0, y: 64.5)
         )
-        p.addQuadCurve(to: CGPoint(x: 64, y: 91), control: CGPoint(x: 68, y: 91))
-        p.addLine(to: CGPoint(x: 36, y: 91))
-        p.addQuadCurve(to: CGPoint(x: 32, y: 88), control: CGPoint(x: 32, y: 91))
+        p.addArc(
+            center: CGPoint(x: 50.0, y: 69.5),
+            radius: 10.0,
+            startAngle: .degrees(0),
+            endAngle: .degrees(180),
+            clockwise: false
+        )
         p.addCurve(
-            to: CGPoint(x: 33, y: 54),
-            control1: CGPoint(x: 28, y: 76),
-            control2: CGPoint(x: 41, y: 66)
+            to: CGPoint(x: 50.0, y: 51.0),
+            control1: CGPoint(x: 40.0, y: 64.5),
+            control2: CGPoint(x: 43.5, y: 59.5)
         )
         p.closeSubpath()
         return p
     }
 
-    /// 剃须皂：矮胖圆形皂罐 + 顶部柔和泡沫圆晕
-    private func soapPath() -> Path {
+    // MARK: - 须后：复古理发店收腰须后水玻璃瓶（参考 Floid / Clubman 经典小蛮腰酒瓶）
+
+    private func vintageSplashBottlePath() -> Path {
         var p = Path()
-        // 顶部轻盈泡沫气泡剪影
-        p.addEllipse(in: CGRect(x: 34, y: 17, width: 22, height: 15))
-        p.addEllipse(in: CGRect(x: 50, y: 21, width: 16, height: 12))
-        p.addEllipse(in: CGRect(x: 26, y: 23, width: 14, height: 10))
-        // 皂罐盖沿
-        p.addRoundedRect(in: CGRect(x: 13, y: 36, width: 74, height: 11), cornerSize: CGSize(width: 5, height: 5))
-        // 皂罐主体
-        p.addRoundedRect(in: CGRect(x: 16, y: 50, width: 68, height: 34), cornerSize: CGSize(width: 9, height: 9))
-        // 罐身微标牌镂空
-        p.addRoundedRect(in: CGRect(x: 33, y: 61, width: 34, height: 12), cornerSize: CGSize(width: 4, height: 4))
+
+        // 复古螺纹高盖帽
+        p.addRoundedRect(in: CGRect(x: 41.0, y: 10.0, width: 18.0, height: 11.5), cornerSize: CGSize(width: 3.5, height: 3.5))
+
+        // 细瓶颈 + 玻璃领环
+        p.addRoundedRect(in: CGRect(x: 43.0, y: 23.5, width: 14.0, height: 4.0), cornerSize: CGSize(width: 2.0, height: 2.0))
+        p.addRect(CGRect(x: 44.5, y: 28.0, width: 11.0, height: 6.5))
+
+        // 标志性复古阔肩 + 优雅收腰 + 稳重厚玻璃底座
+        p.move(to: CGPoint(x: 43.5, y: 35.5))
+        p.addLine(to: CGPoint(x: 56.5, y: 35.5))
+        // 右侧阔肩
+        p.addCurve(
+            to: CGPoint(x: 78.0, y: 49.5),
+            control1: CGPoint(x: 70.0, y: 36.5),
+            control2: CGPoint(x: 78.0, y: 41.5)
+        )
+        // 右侧小蛮腰收弧 → 底部微外扩
+        p.addCurve(
+            to: CGPoint(x: 73.5, y: 68.0),
+            control1: CGPoint(x: 78.0, y: 56.5),
+            control2: CGPoint(x: 73.5, y: 61.5)
+        )
+        p.addCurve(
+            to: CGPoint(x: 76.5, y: 84.0),
+            control1: CGPoint(x: 73.5, y: 74.5),
+            control2: CGPoint(x: 77.0, y: 79.0)
+        )
+        p.addQuadCurve(to: CGPoint(x: 70.0, y: 90.0), control: CGPoint(x: 76.5, y: 90.0))
+        p.addLine(to: CGPoint(x: 30.0, y: 90.0))
+        p.addQuadCurve(to: CGPoint(x: 23.5, y: 84.0), control: CGPoint(x: 23.5, y: 90.0))
+        p.addCurve(
+            to: CGPoint(x: 26.5, y: 68.0),
+            control1: CGPoint(x: 23.0, y: 79.0),
+            control2: CGPoint(x: 26.5, y: 74.5)
+        )
+        p.addCurve(
+            to: CGPoint(x: 22.0, y: 49.5),
+            control1: CGPoint(x: 26.5, y: 61.5),
+            control2: CGPoint(x: 22.0, y: 56.5)
+        )
+        p.addCurve(
+            to: CGPoint(x: 43.5, y: 35.5),
+            control1: CGPoint(x: 22.0, y: 41.5),
+            control2: CGPoint(x: 30.0, y: 36.5)
+        )
+        p.closeSubpath()
+
+        // 复古拱顶标牌镂空
+        p.move(to: CGPoint(x: 35.0, y: 56.5))
+        p.addQuadCurve(to: CGPoint(x: 50.0, y: 49.5), control: CGPoint(x: 41.0, y: 49.5))
+        p.addQuadCurve(to: CGPoint(x: 65.0, y: 56.5), control: CGPoint(x: 59.0, y: 49.5))
+        p.addLine(to: CGPoint(x: 65.0, y: 74.5))
+        p.addQuadCurve(to: CGPoint(x: 61.0, y: 78.5), control: CGPoint(x: 65.0, y: 78.5))
+        p.addLine(to: CGPoint(x: 39.0, y: 78.5))
+        p.addQuadCurve(to: CGPoint(x: 35.0, y: 74.5), control: CGPoint(x: 35.0, y: 78.5))
+        p.closeSubpath()
         return p
     }
 
-    /// 须前：药剂滴管精油瓶
-    private func preShavePath() -> Path {
+    // MARK: - 剃须碗：经典带大拇指套环的宽口起泡碗 + 柔和绵密起泡云顶
+
+    private func latherBowlPath() -> Path {
         var p = Path()
-        // 滴管胶头
-        p.addRoundedRect(in: CGRect(x: 44, y: 11, width: 12, height: 16), cornerSize: CGSize(width: 6, height: 6))
-        // 瓶盖螺纹环
-        p.addRoundedRect(in: CGRect(x: 38, y: 29, width: 24, height: 8), cornerSize: CGSize(width: 3, height: 3))
-        // 圆肩瓶身
-        p.move(to: CGPoint(x: 41, y: 39))
-        p.addLine(to: CGPoint(x: 59, y: 39))
-        p.addCurve(to: CGPoint(x: 72, y: 56), control1: CGPoint(x: 68, y: 42), control2: CGPoint(x: 72, y: 48))
-        p.addLine(to: CGPoint(x: 72, y: 84))
-        p.addQuadCurve(to: CGPoint(x: 65, y: 90), control: CGPoint(x: 72, y: 90))
-        p.addLine(to: CGPoint(x: 35, y: 90))
-        p.addQuadCurve(to: CGPoint(x: 28, y: 84), control: CGPoint(x: 28, y: 90))
-        p.addLine(to: CGPoint(x: 28, y: 56))
-        p.addCurve(to: CGPoint(x: 41, y: 39), control1: CGPoint(x: 28, y: 48), control2: CGPoint(x: 32, y: 42))
+
+        // 碗口上方柔和连贯的绵密起泡云顶（一眼区分于茶杯/汤碗）
+        p.move(to: CGPoint(x: 22.0, y: 36.5))
+        p.addCurve(
+            to: CGPoint(x: 38.0, y: 24.5),
+            control1: CGPoint(x: 22.0, y: 28.5),
+            control2: CGPoint(x: 29.0, y: 24.5)
+        )
+        p.addCurve(
+            to: CGPoint(x: 56.5, y: 25.5),
+            control1: CGPoint(x: 43.0, y: 18.5),
+            control2: CGPoint(x: 53.0, y: 19.0)
+        )
+        p.addCurve(
+            to: CGPoint(x: 68.0, y: 36.5),
+            control1: CGPoint(x: 63.5, y: 26.0),
+            control2: CGPoint(x: 68.0, y: 30.5)
+        )
         p.closeSubpath()
 
-        // 瓶身水滴镂空
-        p.move(to: CGPoint(x: 50, y: 56))
-        p.addCurve(to: CGPoint(x: 58, y: 70), control1: CGPoint(x: 55, y: 63), control2: CGPoint(x: 58, y: 66))
-        p.addArc(center: CGPoint(x: 50, y: 70), radius: 8, startAngle: .degrees(0), endAngle: .degrees(180), clockwise: false)
-        p.addCurve(to: CGPoint(x: 50, y: 56), control1: CGPoint(x: 42, y: 66), control2: CGPoint(x: 45, y: 63))
-        p.closeSubpath()
-        return p
-    }
+        // 外翻宽口碗沿
+        p.addRoundedRect(in: CGRect(x: 9.0, y: 39.5, width: 70.0, height: 7.5), cornerSize: CGSize(width: 3.8, height: 3.8))
 
-    /// 须后：经典方肩复古须后水瓶
-    private func afterShavePath() -> Path {
-        var p = Path()
-        // 瓶塞盖帽
-        p.addRoundedRect(in: CGRect(x: 39, y: 12, width: 22, height: 13), cornerSize: CGSize(width: 4, height: 4))
-        // 细颈
-        p.addRect(CGRect(x: 43, y: 27, width: 14, height: 9))
-        // 方肩酒壶形瓶身
-        p.addRoundedRect(in: CGRect(x: 23, y: 37, width: 54, height: 53), cornerSize: CGSize(width: 10, height: 10))
-        // 正面复古标签镂空框
-        p.addRoundedRect(in: CGRect(x: 34, y: 52, width: 32, height: 22), cornerSize: CGSize(width: 4, height: 4))
-        return p
-    }
-
-    /// 剃须碗：宽口弧形起泡碗 + 侧耳小握把 + 碗足
-    private func bowlPath() -> Path {
-        var p = Path()
-        // 碗口沿
-        p.addRoundedRect(in: CGRect(x: 11, y: 36, width: 68, height: 7), cornerSize: CGSize(width: 3.5, height: 3.5))
-        // 深弧形碗身
-        p.move(to: CGPoint(x: 15, y: 45))
-        p.addLine(to: CGPoint(x: 75, y: 45))
-        p.addCurve(to: CGPoint(x: 61, y: 76), control1: CGPoint(x: 74, y: 62), control2: CGPoint(x: 68, y: 72))
-        p.addLine(to: CGPoint(x: 29, y: 76))
-        p.addCurve(to: CGPoint(x: 15, y: 45), control1: CGPoint(x: 22, y: 72), control2: CGPoint(x: 16, y: 62))
+        // 深弧宽肚起泡碗主体
+        p.move(to: CGPoint(x: 13.0, y: 49.5))
+        p.addLine(to: CGPoint(x: 75.0, y: 49.5))
+        p.addCurve(
+            to: CGPoint(x: 59.5, y: 79.0),
+            control1: CGPoint(x: 74.0, y: 66.5),
+            control2: CGPoint(x: 67.5, y: 75.5)
+        )
+        p.addLine(to: CGPoint(x: 28.5, y: 79.0))
+        p.addCurve(
+            to: CGPoint(x: 13.0, y: 49.5),
+            control1: CGPoint(x: 20.5, y: 75.5),
+            control2: CGPoint(x: 14.0, y: 66.5)
+        )
         p.closeSubpath()
-        // 碗底圈足
-        p.addRoundedRect(in: CGRect(x: 31, y: 78, width: 28, height: 6), cornerSize: CGSize(width: 3, height: 3))
-        // 右侧小指环握耳（环形镂空）
-        p.addEllipse(in: CGRect(x: 73, y: 47, width: 17, height: 19))
-        p.addEllipse(in: CGRect(x: 77.5, y: 51.5, width: 8, height: 10))
+
+        // 稳重碗底圈足
+        p.addRoundedRect(in: CGRect(x: 28.0, y: 81.5, width: 32.0, height: 6.5), cornerSize: CGSize(width: 3.2, height: 3.2))
+
+        // 右侧标志性拇指套环（外环与内孔分开，不与碗身重叠导致 even-odd 反转）
+        p.move(to: CGPoint(x: 76.5, y: 50.5))
+        p.addCurve(
+            to: CGPoint(x: 92.5, y: 61.5),
+            control1: CGPoint(x: 86.5, y: 49.5),
+            control2: CGPoint(x: 92.5, y: 54.5)
+        )
+        p.addCurve(
+            to: CGPoint(x: 73.5, y: 72.5),
+            control1: CGPoint(x: 92.5, y: 68.5),
+            control2: CGPoint(x: 84.5, y: 73.5)
+        )
+        p.addLine(to: CGPoint(x: 75.0, y: 67.0))
+        p.addCurve(
+            to: CGPoint(x: 86.5, y: 61.2),
+            control1: CGPoint(x: 81.5, y: 67.0),
+            control2: CGPoint(x: 86.5, y: 64.5)
+        )
+        p.addCurve(
+            to: CGPoint(x: 76.5, y: 55.8),
+            control1: CGPoint(x: 86.5, y: 57.5),
+            control2: CGPoint(x: 82.0, y: 55.5)
+        )
+        p.closeSubpath()
         return p
     }
 }

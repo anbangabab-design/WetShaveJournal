@@ -33,6 +33,8 @@ struct JournalView: View {
     @State private var selectedEntryID: String?
     @State private var editingEntry: JournalEntry? = nil
     @State private var entryToDelete: JournalEntry? = nil
+    @State private var availableWidth: CGFloat = 900
+    @State private var compactShowingDetail: Bool = false
 
     // 日历定位状态
     @State private var showCalendarPopover: Bool = false
@@ -41,6 +43,10 @@ struct JournalView: View {
     @State private var backfillDateTarget: BackfillDateTarget? = nil
     @State private var scrollTargetID: String? = nil
     @State private var scrollRequestToken: UUID = UUID()
+
+    private var usesCompactSingleColumn: Bool {
+        availableWidth > 0 && availableWidth < 620
+    }
 
     private struct BackfillDateTarget: Identifiable {
         let id: String
@@ -73,246 +79,288 @@ struct JournalView: View {
         return filteredEntries.first
     }
 
-    var body: some View {
-        let _ = store.language
-        HSplitView {
-            // 左侧：日记时间线列表
-            VStack(spacing: 0) {
-                VStack(spacing: 10) {
+    @ViewBuilder
+    private var listPane: some View {
+        VStack(spacing: 0) {
+            VStack(spacing: 10) {
+                HStack(spacing: 8) {
                     HStack(spacing: 8) {
-                        HStack(spacing: 8) {
-                            Image(systemName: "magnifyingglass")
-                                .font(.system(size: 13.5))
-                                .foregroundStyle(.secondary)
-                            TextField(L10n.t("搜索日期、器材或过程...", "Search date, gear, notes..."), text: $filters.searchText)
-                                .textFieldStyle(.plain)
-                                .font(.system(size: 13.5))
-                            if !filters.searchText.isEmpty {
-                                Button { filters.searchText = "" } label: {
-                                    Image(systemName: "xmark.circle.fill")
-                                        .foregroundStyle(.secondary)
-                                }
-                                .buttonStyle(.plain)
-                            }
-                        }
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 8.5)
-                        .background(
-                            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                .fill(ShaveTheme.cardBackground(scheme))
-                        )
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                .stroke(ShaveTheme.cardBorder(scheme), lineWidth: 1)
-                        )
-
-                        Button {
-                            if !showCalendarPopover {
-                                calendarDisplayedMonth = activeEntry?.parsedDate ?? Date()
-                                selectedEmptyDateISO = nil
-                            }
-                            showCalendarPopover.toggle()
-                        } label: {
-                            Image(systemName: "calendar")
-                                .font(.system(size: 14.5, weight: .medium))
-                                .foregroundStyle(showCalendarPopover ? ShaveTheme.accent : .primary)
-                                .frame(width: 36, height: 34)
-                                .background(
-                                    RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                        .fill(showCalendarPopover ? ShaveTheme.accentSoft : ShaveTheme.cardBackground(scheme))
-                                )
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                        .stroke(showCalendarPopover ? ShaveTheme.accent.opacity(0.45) : ShaveTheme.cardBorder(scheme), lineWidth: 1)
-                                )
-                                .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                        }
-                        .buttonStyle(.plain)
-                        .help(L10n.t("日历定位", "Calendar Jump"))
-                        .popover(isPresented: $showCalendarPopover, arrowEdge: .bottom) {
-                            JournalCalendarPopover(
-                                entriesByDate: entriesByDate,
-                                activeDateISO: activeEntry?.date,
-                                displayedMonth: $calendarDisplayedMonth,
-                                selectedEmptyDateISO: $selectedEmptyDateISO,
-                                onSelectRecordedDate: { _, dayEntries in
-                                    jumpToRecordedDate(dayEntries: dayEntries)
-                                },
-                                onRequestBackfill: { isoDate, date in
-                                    showCalendarPopover = false
-                                    selectedEmptyDateISO = nil
-                                    backfillDateTarget = BackfillDateTarget(id: isoDate, date: date)
-                                }
-                            )
-                            .environmentObject(store)
-                        }
-                    }
-
-                    HStack(spacing: 7) {
-                        Menu {
-                            Button(L10n.t("全部效果", "All Results")) { filters.result = nil }
-                            Divider()
-                            ForEach(ShaveResult.allCases) { r in
-                                Button(r.displayName) { filters.result = r }
-                            }
-                        } label: {
-                            Text(filters.result?.displayName ?? L10n.t("效果", "Result"))
-                                .font(.system(size: 12.5, weight: filters.result != nil ? .semibold : .medium))
-                                .padding(.horizontal, 11)
-                                .padding(.vertical, 5.5)
-                                .background(Capsule().fill(filters.result != nil ? ShaveTheme.accentSoft : ShaveTheme.subtleSurface(scheme)))
-                                .foregroundStyle(filters.result != nil ? ShaveTheme.accent : .primary)
-                                .contentShape(Capsule())
-                        }
-                        .menuStyle(.borderlessButton)
-
-                        Menu {
-                            Button(L10n.t("全部肤感", "All Comfort")) { filters.irritation = nil }
-                            Divider()
-                            ForEach(IrritationLevel.allCases) { l in
-                                Button(l.displayName) { filters.irritation = l }
-                            }
-                        } label: {
-                            Text(filters.irritation?.displayName ?? L10n.t("肤感", "Comfort"))
-                                .font(.system(size: 12.5, weight: filters.irritation != nil ? .semibold : .medium))
-                                .padding(.horizontal, 11)
-                                .padding(.vertical, 5.5)
-                                .background(Capsule().fill(filters.irritation != nil ? ShaveTheme.accentSoft : ShaveTheme.subtleSurface(scheme)))
-                                .foregroundStyle(filters.irritation != nil ? ShaveTheme.accent : .primary)
-                                .contentShape(Capsule())
-                        }
-                        .menuStyle(.borderlessButton)
-
-                        if filters.isActive {
-                            Button {
-                                filters = JournalFilters()
-                            } label: {
-                                Text(L10n.t("清除", "Clear"))
-                                    .font(.system(size: 12.5, weight: .medium))
-                                    .foregroundStyle(ShaveTheme.accent)
-                                    .padding(.horizontal, 6)
-                                    .padding(.vertical, 4)
-                                    .contentShape(Rectangle())
+                        Image(systemName: "magnifyingglass")
+                            .font(.system(size: 14.5))
+                            .foregroundStyle(.secondary)
+                        TextField(L10n.t("搜索日期、器材或过程...", "Search date, gear, notes..."), text: $filters.searchText)
+                            .textFieldStyle(.plain)
+                            .font(.system(size: 14.5))
+                        if !filters.searchText.isEmpty {
+                            Button { filters.searchText = "" } label: {
+                                Image(systemName: "xmark.circle.fill")
+                                    .foregroundStyle(.secondary)
                             }
                             .buttonStyle(.plain)
                         }
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 9)
+                    .background(
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .fill(ShaveTheme.cardBackground(scheme))
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .stroke(ShaveTheme.cardBorder(scheme), lineWidth: 1)
+                    )
 
-                        Spacer()
-                        Text(L10n.t("\(filteredEntries.count) 篇", "\(filteredEntries.count)"))
-                            .font(.system(size: 12.5, design: .monospaced))
-                            .foregroundStyle(.secondary)
+                    Button {
+                        if !showCalendarPopover {
+                            calendarDisplayedMonth = activeEntry?.parsedDate ?? Date()
+                            selectedEmptyDateISO = nil
+                        }
+                        showCalendarPopover.toggle()
+                    } label: {
+                        Image(systemName: "calendar")
+                            .font(.system(size: 15.5, weight: .medium))
+                            .foregroundStyle(showCalendarPopover ? ShaveTheme.accent : .primary)
+                            .frame(width: 38, height: 36)
+                            .background(
+                                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                    .fill(showCalendarPopover ? ShaveTheme.accentSoft : ShaveTheme.cardBackground(scheme))
+                            )
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                    .stroke(showCalendarPopover ? ShaveTheme.accent.opacity(0.45) : ShaveTheme.cardBorder(scheme), lineWidth: 1)
+                            )
+                            .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                    .help(L10n.t("日历定位", "Calendar Jump"))
+                    .popover(isPresented: $showCalendarPopover, arrowEdge: .bottom) {
+                        JournalCalendarPopover(
+                            entriesByDate: entriesByDate,
+                            activeDateISO: activeEntry?.date,
+                            displayedMonth: $calendarDisplayedMonth,
+                            selectedEmptyDateISO: $selectedEmptyDateISO,
+                            onSelectRecordedDate: { _, dayEntries in
+                                jumpToRecordedDate(dayEntries: dayEntries)
+                            },
+                            onRequestBackfill: { isoDate, date in
+                                showCalendarPopover = false
+                                selectedEmptyDateISO = nil
+                                backfillDateTarget = BackfillDateTarget(id: isoDate, date: date)
+                            }
+                        )
+                        .environmentObject(store)
                     }
                 }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 12)
 
-                Divider()
-
-                if filteredEntries.isEmpty {
-                    VStack {
-                        Spacer(minLength: 0)
-                        ContentUnavailableView(
-                            store.database.entries.isEmpty
-                                ? L10n.t("还没有湿剃日记", "No Shave Entries")
-                                : L10n.t("无匹配记录", "No Matching Entries"),
-                            systemImage: "book.closed",
-                            description: Text(
-                                store.database.entries.isEmpty
-                                    ? L10n.t("点击右上角「记一次 SOTD」开始记录", "Click New SOTD to log your first shave")
-                                    : L10n.t("尝试更换关键词或清除筛选", "Try another keyword or clear filters")
-                            )
-                        )
-                        Spacer(minLength: 0)
+                HStack(spacing: 7) {
+                    Menu {
+                        Button(L10n.t("全部效果", "All Results")) { filters.result = nil }
+                        Divider()
+                        ForEach(ShaveResult.allCases) { r in
+                            Button(r.displayName) { filters.result = r }
+                        }
+                    } label: {
+                        Text(filters.result?.displayName ?? L10n.t("效果", "Result"))
+                            .font(.system(size: 13.5, weight: filters.result != nil ? .semibold : .medium))
+                            .padding(.horizontal, 11.5)
+                            .padding(.vertical, 6)
+                            .background(Capsule().fill(filters.result != nil ? ShaveTheme.accentSoft : ShaveTheme.subtleSurface(scheme)))
+                            .foregroundStyle(filters.result != nil ? ShaveTheme.accent : .primary)
+                            .contentShape(Capsule())
                     }
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                } else {
-                    ScrollViewReader { proxy in
-                        ScrollView {
-                            LazyVStack(spacing: 10) {
-                                ForEach(filteredEntries) { entry in
-                                    EntryRowCard(
-                                        entry: entry,
-                                        isSelected: activeEntry?.id == entry.id
-                                    )
-                                    .id(entry.id)
-                                    .onTapGesture(count: 2) {
+                    .menuStyle(.borderlessButton)
+
+                    Menu {
+                        Button(L10n.t("全部肤感", "All Comfort")) { filters.irritation = nil }
+                        Divider()
+                        ForEach(IrritationLevel.allCases) { l in
+                            Button(l.displayName) { filters.irritation = l }
+                        }
+                    } label: {
+                        Text(filters.irritation?.displayName ?? L10n.t("肤感", "Comfort"))
+                            .font(.system(size: 13.5, weight: filters.irritation != nil ? .semibold : .medium))
+                            .padding(.horizontal, 11.5)
+                            .padding(.vertical, 6)
+                            .background(Capsule().fill(filters.irritation != nil ? ShaveTheme.accentSoft : ShaveTheme.subtleSurface(scheme)))
+                            .foregroundStyle(filters.irritation != nil ? ShaveTheme.accent : .primary)
+                            .contentShape(Capsule())
+                    }
+                    .menuStyle(.borderlessButton)
+
+                    if filters.isActive {
+                        Button {
+                            filters = JournalFilters()
+                        } label: {
+                            Text(L10n.t("清除", "Clear"))
+                                .font(.system(size: 13.5, weight: .medium))
+                                .foregroundStyle(ShaveTheme.accent)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 4)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                    }
+
+                    Spacer()
+                    Text(L10n.t("\(filteredEntries.count) 篇", "\(filteredEntries.count)"))
+                        .font(.system(size: 13.5, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 12)
+
+            Divider()
+
+            if filteredEntries.isEmpty {
+                VStack {
+                    Spacer(minLength: 0)
+                    ContentUnavailableView(
+                        store.database.entries.isEmpty
+                            ? L10n.t("还没有湿剃日记", "No Shave Entries")
+                            : L10n.t("无匹配记录", "No Matching Entries"),
+                        systemImage: "book.closed",
+                        description: Text(
+                            store.database.entries.isEmpty
+                                ? L10n.t("点击右上角「记一次 SOTD」开始记录", "Click New SOTD to log your first shave")
+                                : L10n.t("尝试更换关键词或清除筛选", "Try another keyword or clear filters")
+                        )
+                    )
+                    Spacer(minLength: 0)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                ScrollViewReader { proxy in
+                    ScrollView {
+                        LazyVStack(spacing: 11) {
+                            ForEach(filteredEntries) { entry in
+                                EntryRowCard(
+                                    entry: entry,
+                                    isSelected: !usesCompactSingleColumn && activeEntry?.id == entry.id
+                                )
+                                .id(entry.id)
+                                .onTapGesture(count: 2) {
+                                    selectedEntryID = entry.id
+                                    if usesCompactSingleColumn { compactShowingDetail = true }
+                                    editingEntry = entry
+                                }
+                                .onTapGesture(count: 1) {
+                                    selectedEntryID = entry.id
+                                    if usesCompactSingleColumn { compactShowingDetail = true }
+                                }
+                                .contextMenu {
+                                    Button {
                                         selectedEntryID = entry.id
                                         editingEntry = entry
+                                    } label: {
+                                        Label(L10n.t("编辑", "Edit"), systemImage: "pencil")
                                     }
-                                    .onTapGesture(count: 1) {
-                                        selectedEntryID = entry.id
+                                    Button {
+                                        copySOTD(entry)
+                                    } label: {
+                                        Label(L10n.t("复制 SOTD", "Copy SOTD"), systemImage: "doc.on.doc")
                                     }
-                                    .contextMenu {
-                                        Button {
-                                            selectedEntryID = entry.id
-                                            editingEntry = entry
-                                        } label: {
-                                            Label(L10n.t("编辑", "Edit"), systemImage: "pencil")
-                                        }
-                                        Button {
-                                            copySOTD(entry)
-                                        } label: {
-                                            Label(L10n.t("复制 SOTD", "Copy SOTD"), systemImage: "doc.on.doc")
-                                        }
-                                        Divider()
-                                        Button(role: .destructive) {
-                                            entryToDelete = entry
-                                        } label: {
-                                            Label(L10n.t("删除", "Delete"), systemImage: "trash")
-                                        }
+                                    Divider()
+                                    Button(role: .destructive) {
+                                        entryToDelete = entry
+                                    } label: {
+                                        Label(L10n.t("删除", "Delete"), systemImage: "trash")
                                     }
                                 }
                             }
-                            .padding(10)
                         }
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        .onChange(of: scrollRequestToken, initial: true) { _, _ in
-                            guard let targetID = scrollTargetID else { return }
-                            DispatchQueue.main.async {
-                                withAnimation(.easeInOut(duration: 0.24)) {
-                                    proxy.scrollTo(targetID, anchor: .center)
-                                }
+                        .padding(11)
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .onChange(of: scrollRequestToken, initial: true) { _, _ in
+                        guard let targetID = scrollTargetID else { return }
+                        DispatchQueue.main.async {
+                            withAnimation(.easeInOut(duration: 0.24)) {
+                                proxy.scrollTo(targetID, anchor: .center)
                             }
                         }
                     }
                 }
             }
-            .frame(minWidth: 220, idealWidth: 280, maxWidth: 360, maxHeight: .infinity, alignment: .top)
+        }
+    }
 
-            // 右侧：SOTD 详情面板
-            if let entry = activeEntry {
-                EntryDetailPane(
-                    entry: entry,
-                    onCopySOTD: { copySOTD(entry) },
-                    onEdit: { editingEntry = entry },
-                    onDelete: { entryToDelete = entry }
-                )
-                .frame(minWidth: 320, maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-            } else {
-                VStack(spacing: 16) {
-                    Spacer(minLength: 0)
-                    ContentUnavailableView {
-                        Label(
-                            store.database.entries.isEmpty
-                                ? L10n.t("湿剃日记", "WetShave Journal")
-                                : L10n.t("选择一篇日记", "Select an Entry"),
-                            systemImage: "text.book.closed"
-                        )
-                    } actions: {
+    @ViewBuilder
+    private func detailPane(showBackButton: Bool) -> some View {
+        if let entry = activeEntry {
+            EntryDetailPane(
+                entry: entry,
+                onBackToList: showBackButton ? { compactShowingDetail = false } : nil,
+                onCopySOTD: { copySOTD(entry) },
+                onEdit: { editingEntry = entry },
+                onDelete: { entryToDelete = entry }
+            )
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        } else {
+            VStack(spacing: 16) {
+                if showBackButton {
+                    HStack {
                         Button {
-                            onCreateNew()
+                            compactShowingDetail = false
                         } label: {
-                            Label(L10n.t("记一次 SOTD", "New SOTD"), systemImage: "plus")
+                            Label(L10n.t("返回日记列表", "Back to Entries"), systemImage: "chevron.left")
+                                .font(.system(size: 14, weight: .medium))
                         }
-                        .buttonStyle(.borderedProminent)
-                        .tint(ShaveTheme.accent)
+                        .buttonStyle(.bordered)
+                        Spacer()
                     }
-                    Spacer(minLength: 0)
+                    .padding([.top, .horizontal], 16)
                 }
-                .frame(minWidth: 320, maxWidth: .infinity, maxHeight: .infinity)
+                Spacer(minLength: 0)
+                ContentUnavailableView {
+                    Label(
+                        store.database.entries.isEmpty
+                            ? L10n.t("湿剃日记", "WetShave Journal")
+                            : L10n.t("选择一篇日记", "Select an Entry"),
+                        systemImage: "text.book.closed"
+                    )
+                } actions: {
+                    Button {
+                        onCreateNew()
+                    } label: {
+                        Label(L10n.t("记一次 SOTD", "New SOTD"), systemImage: "plus")
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(ShaveTheme.accent)
+                }
+                Spacer(minLength: 0)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+    }
+
+    var body: some View {
+        let _ = store.language
+        Group {
+            if usesCompactSingleColumn {
+                if compactShowingDetail && activeEntry != nil {
+                    detailPane(showBackButton: true)
+                } else {
+                    listPane
+                }
+            } else {
+                HSplitView {
+                    listPane
+                        .frame(minWidth: 250, idealWidth: 315, maxWidth: 400, maxHeight: .infinity, alignment: .top)
+
+                    detailPane(showBackButton: false)
+                        .frame(minWidth: 340, maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                }
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(
+            GeometryReader { geo in
+                Color.clear
+                    .onAppear { availableWidth = geo.size.width }
+                    .onChange(of: geo.size.width) { _, w in availableWidth = w }
+            }
+        )
         .onChange(of: entryToReveal, initial: true) { _, entryID in
             guard let entryID else { return }
             revealEntry(entryID)
@@ -342,6 +390,7 @@ struct JournalView: View {
                 if let e = entryToDelete {
                     if case .success = store.deleteEntry(e), selectedEntryID == e.id {
                         selectedEntryID = nil
+                        compactShowingDetail = false
                     }
                 }
                 entryToDelete = nil
@@ -380,6 +429,9 @@ struct JournalView: View {
         }
         selectedEmptyDateISO = nil
         selectedEntryID = jump.entry.id
+        if usesCompactSingleColumn {
+            compactShowingDetail = true
+        }
         scrollTargetID = jump.entry.id
         scrollRequestToken = UUID()
     }
@@ -446,11 +498,11 @@ private struct EntryRowCard: View {
         let proc = store.parsedProcess(for: entry)
         let gearSlots = buildGearSlots()
 
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 11) {
             HStack(alignment: .center, spacing: 6) {
                 Text(entry.date)
-                    .font(.system(size: 11.5, weight: .regular))
-                    .foregroundStyle(isSelected ? ShaveTheme.accent.opacity(0.85) : .secondary.opacity(0.85))
+                    .font(.system(size: 13.5, weight: .medium, design: .rounded))
+                    .foregroundStyle(isSelected ? ShaveTheme.accent.opacity(0.92) : .secondary)
                     .lineLimit(1)
                     .fixedSize(horizontal: true, vertical: false)
                 if entry.hasSyncConflict == true {
@@ -471,22 +523,22 @@ private struct EntryRowCard: View {
 
             if gearSlots.isEmpty {
                 Text(L10n.t("未记录装备", "No gear recorded"))
-                    .font(.system(size: 12.5, weight: .regular))
+                    .font(.system(size: 14, weight: .regular))
                     .foregroundStyle(.secondary)
             } else {
                 LazyVGrid(
                     columns: [
-                        GridItem(.flexible(minimum: 0), spacing: 8, alignment: .leading),
-                        GridItem(.flexible(minimum: 0), spacing: 8, alignment: .leading)
+                        GridItem(.flexible(minimum: 0), spacing: 9, alignment: .leading),
+                        GridItem(.flexible(minimum: 0), spacing: 9, alignment: .leading)
                     ],
                     alignment: .leading,
-                    spacing: 7
+                    spacing: 10
                 ) {
                     ForEach(gearSlots) { slot in
-                        HStack(spacing: 6) {
-                            BrandAvatarView(brand: slot.brand, size: 23, maxWidth: 28, category: slot.category)
+                        HStack(spacing: 7.5) {
+                            BrandAvatarView(brand: slot.brand, size: 28, maxWidth: 35, category: slot.category)
                             Text(slot.shortName)
-                                .font(.system(size: 12.5, weight: .medium))
+                                .font(.system(size: 14, weight: .medium))
                                 .foregroundStyle(.primary)
                                 .lineLimit(1)
                                 .truncationMode(.tail)
@@ -497,15 +549,15 @@ private struct EntryRowCard: View {
                 }
             }
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 11)
+        .padding(.horizontal, 14)
+        .padding(.vertical, 14)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
+            RoundedRectangle(cornerRadius: 13, style: .continuous)
                 .fill(isSelected ? ShaveTheme.accentSoft : ShaveTheme.cardBackground(scheme))
         )
         .overlay(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
+            RoundedRectangle(cornerRadius: 13, style: .continuous)
                 .stroke(isSelected ? ShaveTheme.accent.opacity(0.50) : ShaveTheme.cardBorder(scheme), lineWidth: isSelected ? 1.4 : 1)
         )
         .contentShape(Rectangle())
@@ -517,6 +569,7 @@ private struct EntryDetailPane: View {
     @Environment(\.colorScheme) private var scheme
 
     let entry: JournalEntry
+    var onBackToList: (() -> Void)? = nil
     let onCopySOTD: () -> Void
     let onEdit: () -> Void
     let onDelete: () -> Void
@@ -553,7 +606,7 @@ private struct EntryDetailPane: View {
         HStack(spacing: 7) {
             Button(action: onCopySOTD) {
                 Label(L10n.t("复制", "Copy"), systemImage: "doc.on.doc")
-                    .font(.system(size: 13, weight: .medium))
+                    .font(.system(size: 13.5, weight: .medium))
                     .lineLimit(1)
             }
             .buttonStyle(.bordered)
@@ -562,7 +615,7 @@ private struct EntryDetailPane: View {
 
             Button(action: onEdit) {
                 Label(L10n.t("编辑", "Edit"), systemImage: "pencil")
-                    .font(.system(size: 13, weight: .medium))
+                    .font(.system(size: 13.5, weight: .medium))
                     .lineLimit(1)
             }
             .buttonStyle(.bordered)
@@ -582,17 +635,27 @@ private struct EntryDetailPane: View {
     var body: some View {
         let proc = store.parsedProcess(for: entry)
         let setupTiles = buildPairedSetupTiles()
-        let setupColumnCount = setupGridWidth >= 460 ? 2 : 1
+        let setupColumnCount = setupGridWidth >= 480 ? 2 : 1
         let setupColumns = Array(repeating: GridItem(.flexible(), spacing: 12), count: setupColumnCount)
+        let tileEstimatedWidth = setupColumnCount == 2 ? (setupGridWidth - 12) * 0.5 : setupGridWidth
+        let silhouetteSize: CGFloat = tileEstimatedWidth < 290 ? 48 : 60
 
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
+                if let onBackToList {
+                    Button(action: onBackToList) {
+                        Label(L10n.t("返回日记列表", "Back to Entries"), systemImage: "chevron.left")
+                            .font(.system(size: 14, weight: .medium))
+                    }
+                    .buttonStyle(.bordered)
+                }
+
                 // 顶部标题栏 + 紧凑复制 / 编辑 / 删除（窄屏自动换行，按钮绝不截断成 复...）
                 VStack(alignment: .leading, spacing: 10) {
                     ViewThatFits(in: .horizontal) {
                         HStack(alignment: .center, spacing: 10) {
                             Text("SOTD · \(entry.date)")
-                                .font(.system(size: 24, weight: .bold, design: .rounded))
+                                .font(.system(size: 26, weight: .bold, design: .rounded))
                                 .lineLimit(1)
                                 .fixedSize()
                             Spacer(minLength: 8)
@@ -601,7 +664,7 @@ private struct EntryDetailPane: View {
 
                         VStack(alignment: .leading, spacing: 10) {
                             Text("SOTD · \(entry.date)")
-                                .font(.system(size: 23, weight: .bold, design: .rounded))
+                                .font(.system(size: 24, weight: .bold, design: .rounded))
                                 .lineLimit(1)
                                 .minimumScaleFactor(0.85)
                             detailActionButtons
@@ -624,16 +687,21 @@ private struct EntryDetailPane: View {
                 SectionCard {
                     VStack(alignment: .leading, spacing: 16) {
                         Text(L10n.t("本日装备", "Setup"))
-                            .font(.system(size: 16, weight: .semibold))
+                            .font(.system(size: 17.5, weight: .semibold))
 
                         if setupTiles.isEmpty {
                             Text(L10n.t("本篇未记录装备信息", "No gear recorded for this entry"))
-                                .font(.system(size: 13.5))
+                                .font(.system(size: 14.5))
                                 .foregroundStyle(.secondary)
                         } else {
                             LazyVGrid(columns: setupColumns, spacing: 12) {
                                 ForEach(setupTiles) { tile in
-                                    GearMiniTile(entryID: entry.id, category: tile.category, rawValue: tile.rawValue)
+                                    GearMiniTile(
+                                        entryID: entry.id,
+                                        category: tile.category,
+                                        rawValue: tile.rawValue,
+                                        silhouetteSize: silhouetteSize
+                                    )
                                 }
                             }
                             .background(
@@ -663,10 +731,11 @@ private struct GearMiniTile: View {
     let entryID: String
     let category: GearCategory
     let rawValue: String
+    var silhouetteSize: CGFloat = 60
 
     private var categoryLabel: some View {
         Text(category.singularName)
-            .font(.system(size: 11.5, weight: .medium))
+            .font(.system(size: 13, weight: .semibold))
             .foregroundStyle(.secondary)
             .fixedSize()
     }
@@ -705,7 +774,7 @@ private struct GearMiniTile: View {
             ? (ov.bladeType ?? GearKnowledgeBase.inferBladeType(from: ov.name))
             : nil
 
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 9) {
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: 5) {
                     categoryLabel
@@ -723,23 +792,23 @@ private struct GearMiniTile: View {
 
             HStack(alignment: .center, spacing: 10) {
                 VStack(alignment: .leading, spacing: 5) {
-                    HStack(spacing: 7) {
-                        BrandAvatarView(brand: ov.brand, size: 25, maxWidth: 34, category: category, alignment: .leading)
+                    HStack(spacing: 8) {
+                        BrandAvatarView(brand: ov.brand, size: 30, maxWidth: 40, category: category, alignment: .leading)
                         VStack(alignment: .leading, spacing: 2) {
                             Text(L10n.brandDisplay(ov.brand))
-                                .font(.system(size: 12, weight: .medium))
+                                .font(.system(size: 13.5, weight: .medium))
                                 .foregroundStyle(.secondary)
                                 .lineLimit(1)
                             if category == .brush, let handleBrand = ov.handleBrand, !handleBrand.isEmpty {
                                 Text(L10n.handleTag(handleBrand))
-                                    .font(.system(size: 11))
+                                    .font(.system(size: 12.5))
                                     .foregroundStyle(.tertiary)
                                     .lineLimit(2)
                             }
                         }
                     }
                     Text(ov.displayModel)
-                        .font(.system(size: 14.5, weight: .semibold))
+                        .font(.system(size: 16, weight: .semibold))
                         .foregroundStyle(.primary)
                         .lineLimit(3)
                         .fixedSize(horizontal: false, vertical: true)
@@ -750,7 +819,7 @@ private struct GearMiniTile: View {
                     category: category,
                     razorType: resolvedRazorType,
                     bladeType: resolvedBladeType,
-                    size: 54
+                    size: silhouetteSize
                 )
             }
 
@@ -765,13 +834,13 @@ private struct GearMiniTile: View {
                 }
             }
         }
-        .padding(14)
-        .frame(maxWidth: .infinity, minHeight: 92, maxHeight: .infinity, alignment: .topLeading)
+        .padding(16)
+        .frame(maxWidth: .infinity, minHeight: 102, maxHeight: .infinity, alignment: .topLeading)
         .background(
-            RoundedRectangle(cornerRadius: 11, style: .continuous)
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
                 .fill(ShaveTheme.subtleSurface(scheme))
         )
-        .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
+        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
         .help(ov.canonicalDisplayName)
     }
 }
@@ -799,14 +868,14 @@ private struct ShaveProcessSection: View {
         let hasNote = !process.note.isEmpty
 
         SectionCard {
-            VStack(alignment: .leading, spacing: 15) {
+            VStack(alignment: .leading, spacing: 16) {
                 Text(L10n.t("流程与过程", "Shave Details"))
-                    .font(.system(size: 16, weight: .semibold))
+                    .font(.system(size: 17.5, weight: .semibold))
 
                 if hasSteps {
                     VStack(alignment: .leading, spacing: 8) {
                         sectionLabel(L10n.t("剃须步骤", "Passes"))
-                        FlowLayout(spacing: 7, lineSpacing: 7) {
+                        FlowLayout(spacing: 8, lineSpacing: 8) {
                             ForEach(Array(process.passes.enumerated()), id: \.offset) { _, step in
                                 HStack(spacing: 6) {
                                     Text(step.pass.displayName)
@@ -816,9 +885,9 @@ private struct ShaveProcessSection: View {
                                             .foregroundStyle(ShaveTheme.accent)
                                     }
                                 }
-                                .font(.system(size: 13))
-                                .padding(.horizontal, 10)
-                                .padding(.vertical, 6)
+                                .font(.system(size: 14.5))
+                                .padding(.horizontal, 11)
+                                .padding(.vertical, 6.5)
                                 .background(ShaveTheme.subtleSurface(scheme), in: Capsule())
                                 .accessibilityElement(children: .combine)
                             }
@@ -830,8 +899,8 @@ private struct ShaveProcessSection: View {
                     VStack(alignment: .leading, spacing: 6) {
                         sectionLabel(L10n.t("过程备注", "Notes"))
                         Text(process.note)
-                            .font(.system(size: 14))
-                            .lineSpacing(4)
+                            .font(.system(size: 15.5))
+                            .lineSpacing(4.5)
                             .fixedSize(horizontal: false, vertical: true)
                             .textSelection(.enabled)
                     }
@@ -839,21 +908,21 @@ private struct ShaveProcessSection: View {
                     .overlay(alignment: .leading) {
                         Capsule()
                             .fill(ShaveTheme.accent.opacity(0.45))
-                            .frame(width: 2)
+                            .frame(width: 2.5)
                             .accessibilityHidden(true)
                     }
                 }
 
                 if !details.isEmpty {
                     if hasSteps || hasNote { Divider() }
-                    FlowLayout(spacing: 18, lineSpacing: 9) {
+                    FlowLayout(spacing: 20, lineSpacing: 10) {
                         ForEach(details, id: \.title) { detail in
                             let title = Text(detail.title).foregroundColor(.secondary)
                             let value = Text(detail.value).fontWeight(.medium)
                             Text("\(title)  \(value)")
-                                .font(.system(size: 12.5))
+                                .font(.system(size: 14))
                                 .lineLimit(1)
-                                .frame(maxWidth: 190, alignment: .leading)
+                                .frame(maxWidth: 210, alignment: .leading)
                                 .help(detail.value)
                         }
                     }
@@ -861,7 +930,7 @@ private struct ShaveProcessSection: View {
 
                 if !hasSteps && !hasNote && details.isEmpty {
                     Text(L10n.t("本篇未记录详细流程", "No shave details recorded"))
-                        .font(.system(size: 13.5))
+                        .font(.system(size: 14.5))
                         .foregroundStyle(.secondary)
                 }
             }
@@ -870,7 +939,7 @@ private struct ShaveProcessSection: View {
 
     private func sectionLabel(_ title: String) -> some View {
         Text(title)
-            .font(.system(size: 12, weight: .semibold))
+            .font(.system(size: 13.5, weight: .semibold))
             .foregroundStyle(.secondary)
     }
 

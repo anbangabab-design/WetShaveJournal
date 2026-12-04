@@ -130,10 +130,10 @@ struct TagPill: View {
 
     var body: some View {
         Text(text)
-            .font(.system(size: 12, weight: .medium))
+            .font(.system(size: 13, weight: .medium))
             .lineLimit(1)
-            .padding(.horizontal, 8.5)
-            .padding(.vertical, 3.5)
+            .padding(.horizontal, 9)
+            .padding(.vertical, 4)
             .background(
                 Capsule()
                     .fill(

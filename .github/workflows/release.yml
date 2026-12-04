@@ -20,6 +20,7 @@ jobs:
           WSJ_DATA_DIR="$GITHUB_WORKSPACE/out-macos" bash build.sh
           VER=$(grep '^VERSION=' build.sh | head -n1 | cut -d'"' -f2)
           file "$GITHUB_WORKSPACE/out-macos/WetShaveJournal.app/Contents/MacOS/WetShaveJournal" | grep -q "arm64"
+          file "$GITHUB_WORKSPACE/out-macos/WetShaveJournal.app/Contents/Helpers/WetShaveJournalUpdater" | grep -q "arm64"
           test -f "$GITHUB_WORKSPACE/out-macos/WetShaveJournal-${VER}-arm64.dmg"
       - uses: actions/upload-artifact@v4
         with:
@@ -36,12 +37,43 @@ jobs:
         with:
           path: artifacts
           merge-multiple: true
-      - name: Generate SHA256SUMS.txt
+      - name: Generate and Sign SHA256SUMS.txt
+        env:
+          WSJ_UPDATE_SIGNING_PRIVATE_KEY: ${{ secrets.WSJ_UPDATE_SIGNING_PRIVATE_KEY }}
+          RELEASE_TAG: ${{ github.ref_name }}
         run: |
           find artifacts -mindepth 2 -type f -exec mv -t artifacts/ {} +
           find artifacts -mindepth 1 -type d -empty -delete
           rm -f artifacts/SHA256SUMS.txt
           (cd artifacts && sha256sum *.dmg > SHA256SUMS.txt)
+          if [ -n "$WSJ_UPDATE_SIGNING_PRIVATE_KEY" ]; then
+            node -e '
+              const fs = require("fs");
+              const crypto = require("crypto");
+              const tag = process.env.RELEASE_TAG.trim();
+              const privB64 = process.env.WSJ_UPDATE_SIGNING_PRIVATE_KEY.trim();
+              const rawPriv = Buffer.from(privB64, "base64");
+              if (rawPriv.length !== 32) throw new Error("WSJ_UPDATE_SIGNING_PRIVATE_KEY must decode to 32 raw Ed25519 bytes");
+              const privDer = Buffer.concat([Buffer.from("302e020100300506032b657004220420", "hex"), rawPriv]);
+              const privKey = crypto.createPrivateKey({ key: privDer, format: "der", type: "pkcs8" });
+              const rawPub = Buffer.from("sRBWGDKGzejn2RBj+m4wqP4hM93H/+sYyhLTR5MaiwA=", "base64");
+              const pubDer = Buffer.concat([Buffer.from("302a300506032b6570032100", "hex"), rawPub]);
+              const pubKey = crypto.createPublicKey({ key: pubDer, format: "der", type: "spki" });
+              const filePath = "artifacts/SHA256SUMS.txt";
+              const rawText = fs.readFileSync(filePath, "utf8");
+              const lines = rawText.replace(/\r\n/g, "\n").replace(/\r/g, "\n").split("\n")
+                .map(l => l.trim()).filter(l => l.length > 0 && !l.startsWith("#")).sort();
+              const payload = Buffer.from(`WSJ-RELEASE-V1\n${tag}\n${lines.join("\n")}`, "utf8");
+              const sig = crypto.sign(null, payload, privKey);
+              if (!crypto.verify(null, payload, pubKey, sig)) {
+                throw new Error("Ed25519 signature self-verification failed against embedded public key!");
+              }
+              fs.appendFileSync(filePath, `# WSJ-ED25519-SIG-V1: ${sig.toString("base64")}\n`);
+              console.log("Signed SHA256SUMS.txt with Ed25519 publisher key for", tag);
+            '
+          else
+            echo "::warning::WSJ_UPDATE_SIGNING_PRIVATE_KEY secret is not set; publishing unsigned SHA256SUMS.txt (clients will fall back to DMG installer)."
+          fi
       - uses: softprops/action-gh-release@v2
         with:
           draft: false

@@ -20,6 +20,8 @@ final class UpdateService: NSObject, ObservableObject {
     @Published var statusIsError: Bool = false
     @Published var statusIsUpToDate: Bool = false
     @Published var menuAlertMessage: String? = nil
+    @Published var inPlaceFallbackNotice: String? = nil
+    @Published var startupUpdateNotice: StartupUpdateNotice? = nil
 
     @Published var autoCheckOnLaunch: Bool {
         didSet {
@@ -40,9 +42,16 @@ final class UpdateService: NSObject, ObservableObject {
     private let installerOpener: @MainActor (URL) async -> Bool
     private let applicationTerminator: @MainActor () -> Void
     private let downloadsDirectoryProvider: () -> URL
+    private let inPlaceEligibilityProvider: () -> InPlaceUpdateEligibility
+    private let publisherPublicKeyProvider: () -> String
+    private let inPlaceStager: @MainActor (URL, String, String, URL) async -> Result<(stagedAppURL: URL, stagingRootURL: URL), UpdateInstallerError>
+    private let helperLauncher: @MainActor (URL, URL) throws -> Void
+    private let updateBaseDirectoryProvider: () throws -> URL
+    private let sheetDismissTimeoutNanoseconds: UInt64
     private let persistPreferences: Bool
 
     private var hasPerformedLaunchCheck: Bool = false
+    private var hasHandledStartupConfirmation: Bool = false
     private var downloadPreparationTask: Task<Void, Never>?
     private var installerOpeningTask: Task<Bool, Never>?
     private var downloadSession: URLSession?
@@ -50,8 +59,20 @@ final class UpdateService: NSObject, ObservableObject {
     private var activeDownloadRelease: GitHubReleaseInfo?
     private var activeDownloadAsset: GitHubReleaseAsset?
     private var activeStagingURL: URL?
+    private var activeStagedAppCleanupURL: URL?
     private var shouldQuitAfterOpening: (() -> Bool)?
     private var quitAfterSheetDismissal: (() -> Void)?
+    private var sheetEndObserver: NSObjectProtocol?
+    private var sheetDismissTimeoutTask: Task<Void, Never>?
+    private var awaitingAppKitSheetEnd: Bool = false
+    private var pendingPreparedRelease: GitHubReleaseInfo?
+
+    var canPerformInPlaceUpdate: Bool {
+        if case .eligible = inPlaceEligibilityProvider() {
+            return true
+        }
+        return false
+    }
 
     init(
         transport: UpdateNetworkTransport = URLSessionUpdateTransport(),
@@ -62,6 +83,18 @@ final class UpdateService: NSObject, ObservableObject {
             FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first
                 ?? URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Downloads", isDirectory: true)
         },
+        inPlaceEligibilityProvider: @escaping () -> InPlaceUpdateEligibility = { InPlaceUpdateCore.evaluateEligibility() },
+        publisherPublicKeyProvider: @escaping () -> String = { UpdateSecurityPolicy.embeddedPublisherPublicKeyBase64 },
+        inPlaceStager: @escaping @MainActor (URL, String, String, URL) async -> Result<(stagedAppURL: URL, stagingRootURL: URL), UpdateInstallerError> = { dmgURL, version, txID, baseDir in
+            await InPlaceUpdateCore.stageAppFromDMG(dmgURL: dmgURL, expectedVersion: version, transactionID: txID, baseDirectory: baseDir)
+        },
+        helperLauncher: @escaping @MainActor (URL, URL) throws -> Void = { helperURL, txURL in
+            try InPlaceUpdateCore.launchBundledHelper(helperURL: helperURL, transactionURL: txURL)
+        },
+        updateBaseDirectoryProvider: @escaping () throws -> URL = {
+            try InPlaceUpdateCore.privateUpdateBaseDirectory()
+        },
+        sheetDismissTimeoutNanoseconds: UInt64 = 1_200_000_000,
         persistPreferences: Bool = true
     ) {
         self.transport = transport
@@ -69,6 +102,12 @@ final class UpdateService: NSObject, ObservableObject {
         self.installerOpener = installerOpener
         self.applicationTerminator = applicationTerminator
         self.downloadsDirectoryProvider = downloadsDirectoryProvider
+        self.inPlaceEligibilityProvider = inPlaceEligibilityProvider
+        self.publisherPublicKeyProvider = publisherPublicKeyProvider
+        self.inPlaceStager = inPlaceStager
+        self.helperLauncher = helperLauncher
+        self.updateBaseDirectoryProvider = updateBaseDirectoryProvider
+        self.sheetDismissTimeoutNanoseconds = sheetDismissTimeoutNanoseconds
         self.persistPreferences = persistPreferences
 
         if persistPreferences {
@@ -84,6 +123,19 @@ final class UpdateService: NSObject, ObservableObject {
             self.ignoredVersion = ""
         }
         super.init()
+    }
+
+    /// 冷启动时确认并回写更新健康回执、消费上一次更新结果（成功/自动回滚提醒）
+    func handleStartupConfirmationIfNeeded() -> StartupUpdateNotice? {
+        guard !hasHandledStartupConfirmation else { return nil }
+        hasHandledStartupConfirmation = true
+        let baseDir = try? updateBaseDirectoryProvider()
+        let notice = InPlaceUpdateCore.handleStartupConfirmationAndOutcomes(
+            currentVersion: currentVersionProvider(),
+            baseDirectory: baseDir
+        )
+        startupUpdateNotice = notice
+        return notice
     }
 
     // MARK: - 冷启动静默检查
@@ -207,12 +259,12 @@ final class UpdateService: NSObject, ObservableObject {
         return try await fetchAPIRelease(endpoint: endpoint)
     }
 
-    /// 从同一 Release 的 SHA256SUMS.txt 下载并解析目标安装包对应的 64 位小写 SHA-256
-    func fetchSHA256FromReleaseChecksums(
+    /// 从同一 Release 的 SHA256SUMS.txt 下载、校验 Ed25519 发布者签名并解析目标安装包 SHA-256
+    func fetchSignedChecksumsFromRelease(
         tagName: String,
         assetName: String,
         candidateAssets: [GitHubReleaseAsset] = []
-    ) async -> String? {
+    ) async -> SignedChecksumsVerification? {
         let candidateURL: URL? = candidateAssets.compactMap { asset -> URL? in
             guard asset.name.trimmingCharacters(in: .whitespacesAndNewlines)
                 .caseInsensitiveCompare(UpdateSecurityPolicy.checksumsAssetFileName) == .orderedSame,
@@ -247,7 +299,32 @@ final class UpdateService: NSObject, ObservableObject {
         guard let text = String(data: data, encoding: .utf8) else {
             return nil
         }
-        return UpdateSecurityPolicy.parseSHA256Sums(text, matchingFileName: assetName)
+        return UpdateSecurityPolicy.verifySignedSHA256Sums(
+            text,
+            tagName: tagName,
+            matchingFileName: assetName,
+            publicKeyBase64: publisherPublicKeyProvider()
+        )
+    }
+
+    /// 从同一 Release 的 SHA256SUMS.txt 下载并解析目标安装包对应的 64 位小写 SHA-256
+    func fetchSHA256FromReleaseChecksums(
+        tagName: String,
+        assetName: String,
+        candidateAssets: [GitHubReleaseAsset] = []
+    ) async -> String? {
+        guard let result = await fetchSignedChecksumsFromRelease(
+            tagName: tagName,
+            assetName: assetName,
+            candidateAssets: candidateAssets
+        ) else {
+            return nil
+        }
+        switch result {
+        case .verified(let sha): return sha
+        case .unsigned(let sha): return sha
+        case .invalidSignature: return nil
+        }
     }
 
     private func fetchAPIRelease(endpoint: String) async throws -> GitHubReleaseInfo {
@@ -383,22 +460,46 @@ final class UpdateService: NSObject, ObservableObject {
 
     func dismissSheet() {
         cancelDownload()
+        inPlaceFallbackNotice = nil
         availableRelease = nil
     }
 
     func updateSheetDidDismiss() {
-        guard let quit = quitAfterSheetDismissal else {
+        guard quitAfterSheetDismissal != nil else {
             cancelDownload()
             return
         }
+        // 若正在监听具体 AppKit 窗口的 didEndSheetNotification，由通知与非模态复核后统一执行；否则立即执行（兼容无窗单元测试）
+        if !awaitingAppKitSheetEnd {
+            completePendingQuitIfReady()
+        }
+    }
+
+    private func completePendingQuitIfReady() {
+        guard let quit = quitAfterSheetDismissal else { return }
+        if NSApplication.shared.windows.contains(where: { $0.attachedSheet != nil }) || NSApplication.shared.modalWindow != nil {
+            return
+        }
+        clearSheetDismissWaiters()
         quitAfterSheetDismissal = nil
         quit()
+    }
+
+    private func clearSheetDismissWaiters() {
+        awaitingAppKitSheetEnd = false
+        sheetDismissTimeoutTask?.cancel()
+        sheetDismissTimeoutTask = nil
+        if let observer = sheetEndObserver {
+            NotificationCenter.default.removeObserver(observer)
+            sheetEndObserver = nil
+        }
     }
 
     /// 启动安全下载：禁止并行重复下载；若缺少可信 SHA-256（如网页降级）先尝试通过 API 或同 Release 的 SHA256SUMS.txt 恢复摘要，仍缺失则阻止自动打开并引导前往 Release 页
     @discardableResult
     func startDownload(for release: GitHubReleaseInfo, shouldQuitAfterOpening: @escaping () -> Bool) -> Task<Void, Never>? {
         guard !downloadState.isBusy, quitAfterSheetDismissal == nil else { return nil }
+        inPlaceFallbackNotice = nil
         downloadState = .preparing
 
         downloadPreparationTask = Task { [weak self] in
@@ -503,7 +604,9 @@ final class UpdateService: NSObject, ObservableObject {
         downloadSession = nil
         activeDownloadRelease = nil
         activeDownloadAsset = nil
+        pendingPreparedRelease = nil
         shouldQuitAfterOpening = nil
+        clearSheetDismissWaiters()
         quitAfterSheetDismissal = nil
         cleanupStagingFile()
         if downloadState.isBusy {
@@ -515,6 +618,10 @@ final class UpdateService: NSObject, ObservableObject {
         if let staging = activeStagingURL {
             try? FileManager.default.removeItem(at: staging)
             activeStagingURL = nil
+        }
+        if let stagedAppRoot = activeStagedAppCleanupURL {
+            try? FileManager.default.removeItem(at: stagedAppRoot)
+            activeStagedAppCleanupURL = nil
         }
     }
 
@@ -539,15 +646,140 @@ final class UpdateService: NSObject, ObservableObject {
         return NSWorkspace.shared.open(installerVolume)
     }
 
+    /// 校验发布者身份（Ed25519）并尝试原地原子更新；不具备条件时自动保留已校验 DMG 并优雅降级为打开 DMG 窗口
     private func presentInstaller(
         at fileURL: URL,
         sha256Hex: String,
+        release: GitHubReleaseInfo? = nil,
         shouldQuitAfterOpening: (() -> Bool)?
     ) async {
+        let effectiveRelease = release ?? pendingPreparedRelease ?? availableRelease
+        pendingPreparedRelease = effectiveRelease
+
         if shouldQuitAfterOpening?() == false {
             downloadState = .waitingForBackgroundWork(fileURL: fileURL, sha256Hex: sha256Hex, installerOpened: false)
             return
         }
+
+        // 若目标环境支持原地原子替换（可写 + APFS RENAME_SWAP + 内置 Helper）且已配置自动退出：
+        // 必须先通过独立的 Ed25519 发布者签名校验，再静默解包与完整性复核
+        if let shouldQuitAfterOpening,
+           fileURL.pathExtension.lowercased() == "dmg",
+           let rel = effectiveRelease,
+           case let .eligible(targetAppURL, helperURL) = inPlaceEligibilityProvider() {
+            let assetName = rel.matchedAsset?.name ?? fileURL.lastPathComponent
+            if let signedCheck = await fetchSignedChecksumsFromRelease(tagName: rel.tagName, assetName: assetName) {
+                switch signedCheck {
+                case .invalidSignature:
+                    downloadState = .failed(L10n.t(
+                        "发布者 Ed25519 签名校验失败，已拒绝自动安装。请前往官方 Release 页面核实。",
+                        "Publisher Ed25519 signature verification failed. Silent installation was blocked; please verify on the official Release page."
+                    ))
+                    return
+
+                case .unsigned:
+                    inPlaceFallbackNotice = L10n.t(
+                        "该版本未附带发布者 Ed25519 签名，已改用打开安装包手动替换。",
+                        "This release has no Ed25519 publisher signature; falling back to opening the verified DMG."
+                    )
+
+                case .verified(let signedSHA):
+                    guard signedSHA.lowercased() == sha256Hex.lowercased() else {
+                        downloadState = .failed(L10n.t(
+                            "签名清单中的 SHA-256 与安装包不一致，已拒绝自动安装。",
+                            "Signed checksum does not match the downloaded installer; automatic installation blocked."
+                        ))
+                        return
+                    }
+
+                    downloadState = .stagingInstaller
+                    let txID = UUID().uuidString
+                    guard let baseDir = try? updateBaseDirectoryProvider() else {
+                        inPlaceFallbackNotice = L10n.t("无法创建私有暂存目录，已改用打开安装包。", "Could not create private staging directory; falling back to opening DMG.")
+                        break
+                    }
+
+                    let stageResult = await inPlaceStager(fileURL, rel.version, txID, baseDir)
+                    guard !Task.isCancelled else { return }
+
+                    switch stageResult {
+                    case .failure(let err):
+                        inPlaceFallbackNotice = L10n.t(
+                            "静默解包未通过（\(err.localizedDescription)），已保留校验通过的安装包并改用打开安装包。",
+                            "Silent staging did not pass (\(err.localizedDescription)); falling back to opening the verified DMG."
+                        )
+
+                    case .success(let staged):
+                        activeStagedAppCleanupURL = staged.stagingRootURL
+                        let procID = InPlaceUpdateCore.processIdentity(for: ProcessInfo.processInfo.processIdentifier)
+                        let swapTempURL = targetAppURL.deletingLastPathComponent()
+                            .appendingPathComponent(".WetShaveJournal.swap-\(txID).app", isDirectory: true)
+                        let receiptURL = baseDir.appendingPathComponent("receipt-\(txID).json")
+                        let outcomeURL = baseDir.appendingPathComponent("last_outcome.json")
+                        let transaction = UpdateTransaction(
+                            transactionID: txID,
+                            expectedVersion: rel.version,
+                            expectedBundleIdentifier: InPlaceUpdateCore.expectedBundleIdentifier,
+                            oldPID: procID?.pid ?? ProcessInfo.processInfo.processIdentifier,
+                            oldProcessStartMicros: procID?.startMicros ?? 0,
+                            oldExecutablePath: procID?.executablePath ?? "",
+                            targetAppPath: targetAppURL.standardizedFileURL.path,
+                            stagedAppPath: staged.stagedAppURL.standardizedFileURL.path,
+                            stagingRootPath: staged.stagingRootURL.standardizedFileURL.path,
+                            swapTempAppPath: swapTempURL.standardizedFileURL.path,
+                            verifiedDMGPath: fileURL.standardizedFileURL.path,
+                            receiptPath: receiptURL.standardizedFileURL.path,
+                            outcomePath: outcomeURL.standardizedFileURL.path,
+                            createdAtISO: ISO8601DateFormatter().string(from: Date())
+                        )
+
+                        do {
+                            let txURL = try InPlaceUpdateCore.writeTransaction(transaction, baseDirectory: baseDir)
+                            quitForInstallation(
+                                at: fileURL,
+                                sha256Hex: sha256Hex,
+                                canQuit: shouldQuitAfterOpening,
+                                onReadyToTerminate: { [weak self] in
+                                    guard let self else { return false }
+                                    do {
+                                        self.downloadState = .installingAndRelaunching
+                                        try self.helperLauncher(helperURL, txURL)
+                                        self.activeStagedAppCleanupURL = nil
+                                        return true
+                                    } catch {
+                                        try? FileManager.default.removeItem(at: txURL)
+                                        self.cleanupStagingFile()
+                                        self.inPlaceFallbackNotice = L10n.t(
+                                            "启动更新助手失败，已保留校验通过的安装包：\(error.localizedDescription)",
+                                            "Failed to launch updater helper; verified DMG preserved: \(error.localizedDescription)"
+                                        )
+                                        return false
+                                    }
+                                }
+                            )
+                            return
+                        } catch {
+                            cleanupStagingFile()
+                            inPlaceFallbackNotice = L10n.t(
+                                "写入更新事务失败，已改用打开安装包。",
+                                "Could not write update transaction; falling back to opening DMG."
+                            )
+                        }
+                    }
+                }
+            } else {
+                inPlaceFallbackNotice = L10n.t(
+                    "未能获取签名校验清单，已改用打开安装包手动替换。",
+                    "Could not fetch signed checksums manifest; falling back to opening the verified DMG."
+                )
+            }
+        } else if shouldQuitAfterOpening != nil,
+                  fileURL.pathExtension.lowercased() == "dmg",
+                  case .ineligible(let reason) = inPlaceEligibilityProvider() {
+            inPlaceFallbackNotice = reason
+        }
+
+        // 标准 DMG 降级路径（保留并打开已校验通过的安装包）
         downloadState = .openingInstaller
         let opening = Task { [installerOpener] in
             guard !Task.isCancelled else { return false }
@@ -558,33 +790,94 @@ final class UpdateService: NSObject, ObservableObject {
         guard !opening.isCancelled else { return }
         installerOpeningTask = nil
         if opened, let shouldQuitAfterOpening {
-            quitForInstallation(at: fileURL, sha256Hex: sha256Hex, canQuit: shouldQuitAfterOpening)
+            quitForInstallation(at: fileURL, sha256Hex: sha256Hex, canQuit: shouldQuitAfterOpening, onReadyToTerminate: nil)
         } else {
             downloadState = .completed(fileURL: fileURL, sha256Hex: sha256Hex, installerOpened: opened)
         }
     }
 
-    private func quitForInstallation(at fileURL: URL, sha256Hex: String, canQuit: @escaping () -> Bool) {
-        let waiting = UpdateDownloadState.waitingForBackgroundWork(fileURL: fileURL, sha256Hex: sha256Hex, installerOpened: true)
+    private func quitForInstallation(
+        at fileURL: URL,
+        sha256Hex: String,
+        canQuit: @escaping () -> Bool,
+        onReadyToTerminate: (() -> Bool)?
+    ) {
+        let isInPlace = onReadyToTerminate != nil
+        let waiting = UpdateDownloadState.waitingForBackgroundWork(
+            fileURL: fileURL,
+            sha256Hex: sha256Hex,
+            installerOpened: !isInPlace
+        )
         guard canQuit() else {
             downloadState = waiting
             return
         }
 
-        downloadState = .completed(fileURL: fileURL, sha256Hex: sha256Hex, installerOpened: true)
-        guard let release = availableRelease else {
+        if isInPlace {
+            downloadState = .installingAndRelaunching
+        } else {
+            downloadState = .completed(fileURL: fileURL, sha256Hex: sha256Hex, installerOpened: true)
+        }
+
+        func performFinalQuitCheckAndTerminate(restoreRelease: GitHubReleaseInfo?) {
+            guard canQuit() else {
+                downloadState = waiting
+                if let restoreRelease { availableRelease = restoreRelease }
+                return
+            }
+            if let onReadyToTerminate {
+                guard onReadyToTerminate() else {
+                    downloadState = .completed(fileURL: fileURL, sha256Hex: sha256Hex, installerOpened: false)
+                    if let restoreRelease { availableRelease = restoreRelease }
+                    return
+                }
+            }
             applicationTerminator()
+        }
+
+        guard let release = availableRelease else {
+            performFinalQuitCheckAndTerminate(restoreRelease: nil)
             return
         }
 
-        // AppKit can refuse to quit while the update sheet is still attached.
+        // 结合具体宿主窗口的 NSWindow.didEndSheetNotification 与 1.2s 超时上限，彻底防止模态动画拦截退出
+        clearSheetDismissWaiters()
+        let sheetHostWindow = NSApplication.shared.windows.first { $0.attachedSheet != nil }
+
         quitAfterSheetDismissal = { [weak self] in
-            guard let self else { return }
-            if canQuit() {
-                self.applicationTerminator()
-            } else {
-                self.downloadState = waiting
-                self.availableRelease = release
+            guard self != nil else { return }
+            performFinalQuitCheckAndTerminate(restoreRelease: release)
+        }
+
+        if let hostWindow = sheetHostWindow {
+            awaitingAppKitSheetEnd = true
+            sheetEndObserver = NotificationCenter.default.addObserver(
+                forName: NSWindow.didEndSheetNotification,
+                object: hostWindow,
+                queue: .main
+            ) { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    self?.completePendingQuitIfReady()
+                }
+            }
+            sheetDismissTimeoutTask = Task { [weak self] in
+                guard let self else { return }
+                try? await Task.sleep(nanoseconds: self.sheetDismissTimeoutNanoseconds)
+                guard !Task.isCancelled, self.quitAfterSheetDismissal != nil else { return }
+                if !NSApplication.shared.windows.contains(where: { $0.attachedSheet != nil })
+                    && NSApplication.shared.modalWindow == nil {
+                    self.completePendingQuitIfReady()
+                } else {
+                    self.clearSheetDismissWaiters()
+                    self.quitAfterSheetDismissal = nil
+                    self.cleanupStagingFile()
+                    self.downloadState = .completed(fileURL: fileURL, sha256Hex: sha256Hex, installerOpened: !isInPlace)
+                    self.inPlaceFallbackNotice = L10n.t(
+                        "更新弹窗未能在 1.2 秒内关闭，已保留已校验安装包，请点击「稍后安装」后手动退出并安装。",
+                        "The update sheet did not finish closing within 1.2s. The verified installer has been preserved—dismiss this sheet and quit manually to install."
+                    )
+                    self.availableRelease = release
+                }
             }
         }
         availableRelease = nil
@@ -608,7 +901,7 @@ final class UpdateService: NSObject, ObservableObject {
         canQuit: @escaping () -> Bool
     ) async {
         if installerOpened {
-            quitForInstallation(at: fileURL, sha256Hex: sha256Hex, canQuit: canQuit)
+            quitForInstallation(at: fileURL, sha256Hex: sha256Hex, canQuit: canQuit, onReadyToTerminate: nil)
             return
         }
         guard (try? UpdateSecurityPolicy.sha256Hex(ofFileAt: fileURL)) == sha256Hex else {
@@ -618,7 +911,7 @@ final class UpdateService: NSObject, ObservableObject {
         await presentInstaller(at: fileURL, sha256Hex: sha256Hex, shouldQuitAfterOpening: canQuit)
     }
 
-    /// 对下载落盘的临时文件执行安全验证、移动到目标目录并仅在全部校验通过后触发打开（可供测试直接驱动）
+    /// 对下载落盘的临时文件执行安全验证、移动到目标目录并仅在全部校验通过后触发安装（可供测试直接驱动）
     @discardableResult
     func finalizeDownloadedTempFile(
         stagingURL: URL,
@@ -654,7 +947,7 @@ final class UpdateService: NSObject, ObservableObject {
                     try fm.removeItem(at: destURL)
                 }
                 try fm.moveItem(at: stagingURL, to: destURL)
-                await presentInstaller(at: destURL, sha256Hex: sha256Hex, shouldQuitAfterOpening: shouldQuitAfterOpening)
+                await presentInstaller(at: destURL, sha256Hex: sha256Hex, release: release, shouldQuitAfterOpening: shouldQuitAfterOpening)
                 return .success(destURL)
             } catch {
                 try? fm.removeItem(at: stagingURL)

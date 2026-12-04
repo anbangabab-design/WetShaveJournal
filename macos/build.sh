@@ -2,9 +2,9 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
-VERSION="1.4.6.2"
+VERSION="1.4.7"
 BUNDLE_SHORT_VERSION="$(cut -d. -f1-3 <<< "$VERSION")"
-BUILD_NUM="26"
+BUILD_NUM="27"
 APP_NAME="WetShaveJournal"
 ARCH_TAG="arm64"
 STAGE_DIR="/tmp/WetShaveJournal_stage"
@@ -24,6 +24,7 @@ else
   OUTPUT_REL_DIR="${WSJ_OUTPUT_REL_DIR:-$FALLBACK_DIR}"
 fi
 TMP_BIN="/tmp/WetShaveJournal_build"
+TMP_UPDATER_BIN="/tmp/WetShaveJournalUpdater_build"
 TMP_CACHE="/tmp/swift_module_cache"
 SDK_PATH="${WSJ_SDK_PATH:-$(xcrun --show-sdk-path)}"
 
@@ -37,9 +38,9 @@ NOTARY_PROFILE="${WSJ_NOTARY_PROFILE:-}"
 
 mkdir -p "$TMP_CACHE"
 rm -rf "$STAGE_DIR"
-mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
+mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Helpers" "$APP/Contents/Resources"
 
-echo "[1/5] Compiling WetShaveJournal v${VERSION} (Build ${BUILD_NUM})..."
+echo "[1/5] Compiling WetShaveJournal v${VERSION} (Build ${BUILD_NUM}) & Updater Helper..."
 swiftc -O -swift-version 5 -parse-as-library -target arm64-apple-macosx14.0 \
   -sdk "$SDK_PATH" \
   -module-cache-path "$TMP_CACHE" \
@@ -47,9 +48,18 @@ swiftc -O -swift-version 5 -parse-as-library -target arm64-apple-macosx14.0 \
   "$SCRIPT_DIR/Sources/WetShaveJournal/"*.swift \
   -o "$TMP_BIN"
 
+swiftc -O -swift-version 5 -target arm64-apple-macosx14.0 \
+  -sdk "$SDK_PATH" \
+  -module-cache-path "$TMP_CACHE" \
+  -framework Foundation \
+  "$SCRIPT_DIR/Sources/WetShaveJournalUpdater/main.swift" \
+  -o "$TMP_UPDATER_BIN"
+
 echo "[2/5] Updating app bundle resources & Info.plist..."
 cp "$TMP_BIN" "$APP/Contents/MacOS/WetShaveJournal"
 chmod +x "$APP/Contents/MacOS/WetShaveJournal"
+cp "$TMP_UPDATER_BIN" "$APP/Contents/Helpers/WetShaveJournalUpdater"
+chmod +x "$APP/Contents/Helpers/WetShaveJournalUpdater"
 cp "$SCRIPT_DIR/Resources/AppIcon.icns" "$APP/Contents/Resources/AppIcon.icns"
 cp "$SCRIPT_DIR/Resources/read-notes.js" "$APP/Contents/Resources/read-notes.js"
 if [ -d "$SCRIPT_DIR/Resources/BrandLogos" ]; then

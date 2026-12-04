@@ -76,8 +76,8 @@ struct UpdateSheetView: View {
                             ? L10n.t("点击下方「前往发布页」查看完整更新说明。", "Click \"Release Page\" below to view full release notes.")
                             : displayedNotes
                     )
-                    .font(.system(size: 13.5))
-                    .lineSpacing(4)
+                    .font(.system(size: 14.5))
+                    .lineSpacing(4.5)
                     .foregroundStyle(.primary)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .textSelection(.enabled)
@@ -133,7 +133,7 @@ struct UpdateSheetView: View {
                     .padding(12)
                     .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(ShaveTheme.accentSoft))
 
-                case .preparing, .verifying, .waitingForBackgroundWork, .openingInstaller:
+                case .preparing, .verifying, .stagingInstaller, .installingAndRelaunching, .waitingForBackgroundWork, .openingInstaller:
                     HStack(spacing: 10) {
                         ProgressView()
                             .controlSize(.small)
@@ -141,41 +141,53 @@ struct UpdateSheetView: View {
                             switch updateService.downloadState {
                             case .preparing:
                                 Text(L10n.t("正在准备安全下载…", "Preparing download…"))
+                            case .stagingInstaller:
+                                Text(L10n.t("正在验证发布者签名并静默解包…", "Verifying publisher signature & staging update…"))
+                            case .installingAndRelaunching:
+                                Text(L10n.t("正在安全替换应用并自动重启…", "Swapping app bundle and relaunching…"))
                             case .openingInstaller:
                                 Text(L10n.t("正在打开安装窗口…", "Opening the installer window…"))
                             case .waitingForBackgroundWork(_, _, let installerOpened):
                                 Text(installerOpened
-                                     ? L10n.t("后台操作结束后，App 会自动退出。", "The app will quit when background work finishes.")
-                                     : L10n.t("后台操作结束后，App 会打开安装窗口并自动退出。", "The app will open the installer and quit when background work finishes."))
+                                     ? L10n.t("后台同步结束后，App 会自动退出。", "The app will quit when background work finishes.")
+                                     : L10n.t("后台同步结束后，App 会自动完成更新并重启。", "The app will install and relaunch when background work finishes."))
                             default:
                                 Text(L10n.t("正在校验安装包大小与 SHA-256 摘要…", "Verifying installer size and SHA-256 checksum…"))
                             }
                         }
-                        .font(.system(size: 12.5, weight: .medium))
+                        .font(.system(size: 13.5, weight: .medium))
                         Spacer()
                     }
                     .padding(12)
                     .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(ShaveTheme.accentSoft))
 
                 case .completed(let fileURL, let sha256Hex, let installerOpened):
-                    HStack(alignment: .center, spacing: 10) {
-                        Image(systemName: "checkmark.circle.fill")
-                            .font(.system(size: 16))
-                            .foregroundStyle(ShaveTheme.forest)
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(L10n.t("安装包已通过 SHA-256 校验", "Installer SHA-256 verified"))
-                                .font(.system(size: 12.5, weight: .semibold))
-                                .help("SHA-256 \(sha256Hex)")
-                            Text(installationMessage(installerOpened: installerOpened))
-                            .font(.system(size: 11.5))
-                            .foregroundStyle(.secondary)
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack(alignment: .center, spacing: 10) {
+                            Image(systemName: "checkmark.circle.fill")
+                                .font(.system(size: 16))
+                                .foregroundStyle(ShaveTheme.forest)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(L10n.t("安装包已通过 SHA-256 校验", "Installer SHA-256 verified"))
+                                    .font(.system(size: 13.5, weight: .semibold))
+                                    .help("SHA-256 \(sha256Hex)")
+                                Text(installationMessage(installerOpened: installerOpened))
+                                    .font(.system(size: 12.5))
+                                    .foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            Button(L10n.t("在访达中显示", "Reveal")) {
+                                NSWorkspace.shared.activateFileViewerSelecting([fileURL])
+                            }
+                            .buttonStyle(.link)
+                            .font(.system(size: 13))
                         }
-                        Spacer()
-                        Button(L10n.t("在访达中显示", "Reveal")) {
-                            NSWorkspace.shared.activateFileViewerSelecting([fileURL])
+                        if let fallbackNotice = updateService.inPlaceFallbackNotice, !fallbackNotice.isEmpty {
+                            Text(fallbackNotice)
+                                .font(.system(size: 12))
+                                .foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
                         }
-                        .buttonStyle(.link)
-                        .font(.system(size: 12))
                     }
                     .padding(12)
                     .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(ShaveTheme.forest.opacity(0.10)))
@@ -242,7 +254,12 @@ struct UpdateSheetView: View {
                                 store.canQuitForUpdate
                             }
                         } label: {
-                            Label(L10n.t("下载并退出以安装", "Download & Quit to Install"), systemImage: "arrow.down.circle.fill")
+                            Label(
+                                updateService.canPerformInPlaceUpdate
+                                    ? L10n.t("下载并自动更新", "Download & Auto-Update")
+                                    : L10n.t("下载并退出以安装", "Download & Quit to Install"),
+                                systemImage: "arrow.down.circle.fill"
+                            )
                         }
                         .buttonStyle(.borderedProminent)
                         .tint(ShaveTheme.accent)

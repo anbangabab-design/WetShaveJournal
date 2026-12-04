@@ -103,6 +103,8 @@ enum UpdateDownloadState: Equatable {
     case preparing
     case downloading(progress: Double, downloadedBytes: Int64, totalBytes: Int64)
     case verifying
+    case stagingInstaller
+    case installingAndRelaunching
     case waitingForBackgroundWork(fileURL: URL, sha256Hex: String, installerOpened: Bool)
     case openingInstaller
     case completed(fileURL: URL, sha256Hex: String, installerOpened: Bool)
@@ -115,10 +117,52 @@ enum UpdateDownloadState: Equatable {
 
     var isBusy: Bool {
         switch self {
-        case .preparing, .downloading, .verifying, .waitingForBackgroundWork, .openingInstaller: return true
-        default: return false
+        case .preparing, .downloading, .verifying, .stagingInstaller, .installingAndRelaunching, .waitingForBackgroundWork, .openingInstaller:
+            return true
+        default:
+            return false
         }
     }
+}
+
+enum SignedChecksumsVerification: Equatable {
+    case verified(sha256Hex: String)
+    case unsigned(sha256Hex: String?)
+    case invalidSignature
+}
+
+struct UpdateTransaction: Codable, Equatable {
+    let transactionID: String
+    let expectedVersion: String
+    let expectedBundleIdentifier: String
+    let oldPID: Int32
+    let oldProcessStartMicros: Int64
+    let oldExecutablePath: String
+    let targetAppPath: String
+    let stagedAppPath: String
+    let stagingRootPath: String
+    let swapTempAppPath: String
+    let verifiedDMGPath: String
+    let receiptPath: String
+    let outcomePath: String
+    let createdAtISO: String
+}
+
+struct UpdateStartupReceipt: Codable, Equatable {
+    let transactionID: String
+    let launchedVersion: String
+    let launchedBundleIdentifier: String
+    let launchedAppPath: String
+    let launchedPID: Int32
+    let confirmedAtISO: String
+}
+
+struct UpdateTransactionOutcome: Codable, Equatable {
+    let transactionID: String
+    let status: String
+    let message: String
+    let version: String
+    let dmgPath: String?
 }
 
 // MARK: - 可注入网络传输协议（便于单元测试 Mock）
@@ -309,6 +353,77 @@ enum UpdateSecurityPolicy {
             return exactMatches.count == 1 ? exactMatches.first : nil
         }
         return ciMatches.count == 1 ? ciMatches.first : nil
+    }
+
+    /// 内置发布者 Ed25519 公钥（与 GitHub Secret `WSJ_UPDATE_SIGNING_PRIVATE_KEY` 对应，仅用于原地静默替换前的发布者身份验签）
+    nonisolated static let embeddedPublisherPublicKeyBase64 = "sRBWGDKGzejn2RBj+m4wqP4hM93H/+sYyhLTR5MaiwA="
+    nonisolated static let ed25519SignaturePrefix = "# WSJ-ED25519-SIG-V1:"
+
+    /// 构造用于 Ed25519 验签的规范载荷：绑定 Release Tag 与排序后的非注释校验行，防止跨版本重放
+    nonisolated static func canonicalSignedChecksumPayload(from text: String, tagName: String) -> Data? {
+        let normalizedTag = tagName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !normalizedTag.isEmpty else { return nil }
+        let normalized = text
+            .replacingOccurrences(of: "\r\n", with: "\n")
+            .replacingOccurrences(of: "\r", with: "\n")
+        let bodyLines = normalized
+            .components(separatedBy: "\n")
+            .map { line -> String in
+                var trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
+                if trimmed.hasPrefix("\u{FEFF}") {
+                    trimmed.removeFirst()
+                    trimmed = trimmed.trimmingCharacters(in: .whitespacesAndNewlines)
+                }
+                return trimmed
+            }
+            .filter { !$0.isEmpty && !$0.hasPrefix("#") }
+            .sorted()
+        guard !bodyLines.isEmpty else { return nil }
+        let payload = "WSJ-RELEASE-V1\n\(normalizedTag)\n\(bodyLines.joined(separator: "\n"))"
+        return Data(payload.utf8)
+    }
+
+    /// 校验 `SHA256SUMS.txt` 中的 Ed25519 发布者签名，同时保持标准校验行完全兼容旧版
+    nonisolated static func verifySignedSHA256Sums(
+        _ text: String,
+        tagName: String,
+        matchingFileName: String,
+        publicKeyBase64: String = embeddedPublisherPublicKeyBase64
+    ) -> SignedChecksumsVerification {
+        let parsedSHA = parseSHA256Sums(text, matchingFileName: matchingFileName)
+        let normalized = text
+            .replacingOccurrences(of: "\r\n", with: "\n")
+            .replacingOccurrences(of: "\r", with: "\n")
+
+        var signatures: [String] = []
+        for rawLine in normalized.components(separatedBy: "\n") {
+            let trimmed = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed.hasPrefix(ed25519SignaturePrefix) {
+                let sig = String(trimmed.dropFirst(ed25519SignaturePrefix.count))
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                if !sig.isEmpty {
+                    signatures.append(sig)
+                }
+            }
+        }
+
+        if signatures.isEmpty {
+            return .unsigned(sha256Hex: parsedSHA)
+        }
+        guard signatures.count == 1,
+              let shaHex = parsedSHA,
+              let sigData = Data(base64Encoded: signatures[0]),
+              sigData.count == 64,
+              let pubKeyData = Data(base64Encoded: publicKeyBase64),
+              let pubKey = try? Curve25519.Signing.PublicKey(rawRepresentation: pubKeyData),
+              let payload = canonicalSignedChecksumPayload(from: text, tagName: tagName) else {
+            return .invalidSignature
+        }
+
+        guard pubKey.isValidSignature(sigData, for: payload) else {
+            return .invalidSignature
+        }
+        return .verified(sha256Hex: shaHex)
     }
 
     private nonisolated static func isValidSHA256Hex(_ raw: String) -> Bool {

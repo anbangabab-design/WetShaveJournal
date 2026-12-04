@@ -377,8 +377,13 @@ final class JournalStore: ObservableObject {
         GearCatalogService.searchCandidates(in: gearItems(for: category), query: query)
     }
 
-    func eligibleDrawItems(for category: GearCategory, matchingRazor razor: GearItem? = nil) -> [GearItem] {
-        GearCatalogService.eligibleDrawItems(in: gearItems(for: category), category: category, matchingRazor: razor)
+    func eligibleDrawItems(for category: GearCategory, matchingRazor razor: GearItem? = nil, matchingBlade blade: GearItem? = nil) -> [GearItem] {
+        GearCatalogService.eligibleDrawItems(
+            in: gearItems(for: category),
+            category: category,
+            matchingRazor: razor,
+            matchingBlade: blade
+        )
     }
 
     func rawEntrySamples(forRawKey rawKey: String, category: GearCategory) -> (display: String, count: Int) {

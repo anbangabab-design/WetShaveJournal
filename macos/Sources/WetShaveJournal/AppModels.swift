@@ -7,11 +7,11 @@ enum AppMetadata {
     static var version: String {
         (Bundle.main.object(forInfoDictionaryKey: "WSJReleaseVersion") as? String)
             ?? (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String)
-            ?? "1.4.6.2"
+            ?? "1.4.7"
     }
 
     static var build: String {
-        (Bundle.main.infoDictionary?["CFBundleVersion"] as? String) ?? "26"
+        (Bundle.main.infoDictionary?["CFBundleVersion"] as? String) ?? "27"
     }
 }
 
@@ -308,14 +308,16 @@ struct AIPhotoSOTDResult: Hashable {
 }
 
 struct AISetupRecommendation: Hashable {
-    var razorName: String?
-    var bladeName: String?
-    var brushName: String?
-    var soapName: String?
-    var bowlName: String?
-    var preShaveName: String?
-    var afterShaveName: String?
+    var selectedItems: [GearCategory: GearItem] = [:]
     var reason: String
+}
+
+/// 从统计页「刀+刀片搭配」带入「今日配装」并锁定的跨页请求
+struct SetupSeedRequest: Equatable, Identifiable {
+    let id: UUID = UUID()
+    let razorIdentity: GearIdentity
+    let bladeIdentity: GearIdentity
+    let displayTitle: String
 }
 
 struct WebRecognitionResult: Hashable {

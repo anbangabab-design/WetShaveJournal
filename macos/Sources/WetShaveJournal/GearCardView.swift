@@ -96,12 +96,12 @@ struct GearCardView: View {
 
     private var useCountBadge: some View {
         Text(L10n.t("\(item.count) 次", "\(item.count)"))
-            .font(.system(size: 11, weight: .semibold, design: .rounded))
+            .font(.system(size: 12, weight: .semibold, design: .rounded))
             .foregroundStyle(item.count > 0 ? ShaveTheme.accent : .secondary)
             .lineLimit(1)
             .fixedSize()
-            .padding(.horizontal, 6.5)
-            .padding(.vertical, 2.5)
+            .padding(.horizontal, 7)
+            .padding(.vertical, 3)
             .background(Capsule().fill(item.count > 0 ? ShaveTheme.accentSoft : ShaveTheme.subtleSurface(scheme)))
     }
 
@@ -210,13 +210,13 @@ struct GearCardView: View {
             // 中部：品牌小字 + 醒目型号主标题（最多 2 行截断）
             VStack(alignment: .leading, spacing: 3) {
                 Text(brandSubtitle)
-                    .font(.system(size: 11.5, weight: .medium))
+                    .font(.system(size: 12.5, weight: .medium))
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
                     .truncationMode(.tail)
 
                 Text(item.model)
-                    .font(.system(size: 14.5, weight: .bold))
+                    .font(.system(size: 15.5, weight: .bold))
                     .foregroundStyle(.primary)
                     .lineLimit(2)
                     .truncationMode(.tail)
@@ -240,7 +240,7 @@ struct GearCardView: View {
                         ? L10n.t("尚未使用", "Unused")
                         : L10n.t("最近 \(item.lastUsedDate)", "Last \(item.lastUsedDate)")
                 )
-                .font(.system(size: 10.5))
+                .font(.system(size: 12))
                 .foregroundStyle(.tertiary)
                 .lineLimit(1)
             }
@@ -288,7 +288,7 @@ struct GearUsageHistoryPopover<Usage: Identifiable, RowLabel: View>: View where 
                                     .foregroundStyle(ShaveTheme.accent)
                                     .accessibilityHidden(true)
                             }
-                            .font(.system(size: 13))
+                            .font(.system(size: 14))
                             .frame(minHeight: rowHeight)
                             .contentShape(Rectangle())
                         }
@@ -319,7 +319,7 @@ private struct CompactSpecCapsule: View {
 
     var body: some View {
         Text(text)
-            .font(.system(size: 10.5, weight: tint != nil ? .semibold : .medium, design: tint == ShaveTheme.accent ? .monospaced : .default))
+            .font(.system(size: 11.5, weight: tint != nil ? .semibold : .medium, design: tint == ShaveTheme.accent ? .monospaced : .default))
             .lineLimit(1)
             .truncationMode(.tail)
             .padding(.horizontal, 6.5)

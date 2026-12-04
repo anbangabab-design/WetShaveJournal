@@ -7,12 +7,17 @@ let package = Package(
         .macOS(.v14)
     ],
     products: [
-        .executable(name: "WetShaveJournal", targets: ["WetShaveJournal"])
+        .executable(name: "WetShaveJournal", targets: ["WetShaveJournal"]),
+        .executable(name: "WetShaveJournalUpdater", targets: ["WetShaveJournalUpdater"])
     ],
     targets: [
         .executableTarget(
             name: "WetShaveJournal",
             path: "Sources/WetShaveJournal"
+        ),
+        .executableTarget(
+            name: "WetShaveJournalUpdater",
+            path: "Sources/WetShaveJournalUpdater"
         ),
         .testTarget(
             name: "WetShaveJournalTests",

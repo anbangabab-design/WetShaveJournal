@@ -25,17 +25,17 @@ struct SettingsView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 24) {
                 Text(L10n.t("外观与设置", "Settings"))
-                    .font(.system(size: 26, weight: .bold, design: .rounded))
+                    .font(.system(size: 28, weight: .bold, design: .rounded))
 
                 // 外观与语言
                 SectionCard {
                     VStack(alignment: .leading, spacing: 18) {
                         Text(L10n.t("界面与语言", "Appearance & Language"))
-                            .font(.system(size: 16, weight: .semibold))
+                            .font(.system(size: 17.5, weight: .semibold))
 
                         HStack(alignment: .center, spacing: 20) {
                             Text(L10n.t("外观模式", "Appearance"))
-                                .font(.system(size: 13.5))
+                                .font(.system(size: 14.5))
                                 .foregroundStyle(.secondary)
                                 .frame(width: 118, alignment: .leading)
 
@@ -51,7 +51,7 @@ struct SettingsView: View {
 
                         HStack(alignment: .center, spacing: 20) {
                             Text(L10n.t("语言 / Language", "Language"))
-                                .font(.system(size: 13.5))
+                                .font(.system(size: 14.5))
                                 .foregroundStyle(.secondary)
                                 .frame(width: 118, alignment: .leading)
 
@@ -72,7 +72,7 @@ struct SettingsView: View {
                     VStack(alignment: .leading, spacing: 16) {
                         HStack {
                             Text(L10n.t("AI 识别接口", "AI Recognition API"))
-                                .font(.system(size: 16, weight: .semibold))
+                                .font(.system(size: 17.5, weight: .semibold))
                             Spacer()
                             Toggle(L10n.t("启用 AI 接口识别", "Enable AI API"), isOn: $store.aiConfig.enabled)
                                 .toggleStyle(.switch)
@@ -81,7 +81,7 @@ struct SettingsView: View {
 
                         HStack(alignment: .center, spacing: 20) {
                             Text(L10n.t("快捷预设", "Preset"))
-                                .font(.system(size: 13.5))
+                                .font(.system(size: 14.5))
                                 .foregroundStyle(.secondary)
                                 .frame(width: 118, alignment: .leading)
 
@@ -112,12 +112,12 @@ struct SettingsView: View {
                         VStack(alignment: .leading, spacing: 6) {
                             HStack(alignment: .center, spacing: 20) {
                                 Text("Base URL")
-                                    .font(.system(size: 13.5))
+                                    .font(.system(size: 14.5))
                                     .foregroundStyle(.secondary)
                                     .frame(width: 118, alignment: .leading)
                                 TextField("https://api.deepseek.com/v1", text: $store.aiConfig.baseURL)
                                     .textFieldStyle(.roundedBorder)
-                                    .font(.system(size: 13, design: .monospaced))
+                                    .font(.system(size: 14, design: .monospaced))
                             }
 
                             let baseStatus = EndpointSecurityValidator.validate(
@@ -130,13 +130,13 @@ struct SettingsView: View {
                                     L10n.t("本机明文 HTTP 模式：仅限 localhost / 127.0.0.1 / ::1 本地模型服务使用", "Local HTTP endpoint: allowed for localhost / 127.0.0.1 / ::1 local models only."),
                                     systemImage: "info.circle.fill"
                                 )
-                                .font(.system(size: 12))
+                                .font(.system(size: 13))
                                 .foregroundStyle(ShaveTheme.amber)
                                 .padding(.leading, 138)
                             } else if let urlErr = baseStatus.errorMessage,
                                       !store.aiConfig.baseURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                                 Label(urlErr, systemImage: "exclamationmark.shield.fill")
-                                    .font(.system(size: 12))
+                                    .font(.system(size: 13))
                                     .foregroundStyle(ShaveTheme.crimson)
                                     .padding(.leading, 138)
                             }
@@ -144,18 +144,18 @@ struct SettingsView: View {
 
                         HStack(alignment: .center, spacing: 20) {
                             Text(L10n.t("模型名称", "Model"))
-                                .font(.system(size: 13.5))
+                                .font(.system(size: 14.5))
                                 .foregroundStyle(.secondary)
                                 .frame(width: 118, alignment: .leading)
                             TextField("deepseek-flash", text: $store.aiConfig.model)
                                 .textFieldStyle(.roundedBorder)
-                                .font(.system(size: 13, design: .monospaced))
+                                .font(.system(size: 14, design: .monospaced))
                         }
 
                         VStack(alignment: .leading, spacing: 6) {
                             HStack(alignment: .center, spacing: 20) {
                                 Text("API Key")
-                                    .font(.system(size: 13.5))
+                                    .font(.system(size: 14.5))
                                     .foregroundStyle(.secondary)
                                     .frame(width: 118, alignment: .leading)
 
@@ -168,13 +168,13 @@ struct SettingsView: View {
                                         }
                                     }
                                     .textFieldStyle(.roundedBorder)
-                                    .font(.system(size: 13, design: .monospaced))
+                                    .font(.system(size: 14, design: .monospaced))
 
                                     Button {
                                         showAPIKey.toggle()
                                     } label: {
                                         Image(systemName: showAPIKey ? "eye.slash" : "eye")
-                                            .font(.system(size: 13))
+                                            .font(.system(size: 14))
                                             .frame(width: 28, height: 26)
                                             .contentShape(Rectangle())
                                     }
@@ -187,7 +187,7 @@ struct SettingsView: View {
                                             aiTestResult = nil
                                         } label: {
                                             Image(systemName: "trash")
-                                                .font(.system(size: 12.5))
+                                                .font(.system(size: 13.5))
                                                 .frame(width: 28, height: 26)
                                                 .contentShape(Rectangle())
                                         }
@@ -199,7 +199,7 @@ struct SettingsView: View {
 
                             if let kcWarning = store.keychainWarningMessage {
                                 Label(kcWarning, systemImage: "exclamationmark.triangle.fill")
-                                    .font(.system(size: 12))
+                                    .font(.system(size: 13))
                                     .foregroundStyle(ShaveTheme.amber)
                                     .padding(.leading, 138)
                             }
@@ -211,7 +211,7 @@ struct SettingsView: View {
                         )
                         .toggleStyle(.switch)
                         .tint(ShaveTheme.accent)
-                        .font(.system(size: 13))
+                        .font(.system(size: 14))
 
                         Toggle(
                             L10n.t("启用 Google 联网搜索（适配 Gemini / 本地 CPA）", "Enable Google Web Search (Gemini / Local CPA)"),
@@ -219,7 +219,7 @@ struct SettingsView: View {
                         )
                         .toggleStyle(.switch)
                         .tint(ShaveTheme.accent)
-                        .font(.system(size: 13))
+                        .font(.system(size: 14))
 
                         HStack(spacing: 12) {
                             Button {
@@ -235,12 +235,12 @@ struct SettingsView: View {
 
                             if let res = aiTestResult {
                                 Label(res.message, systemImage: res.ok ? "checkmark.circle.fill" : "xmark.circle.fill")
-                                    .font(.system(size: 12.5, weight: .medium))
+                                    .font(.system(size: 13.5, weight: .medium))
                                     .foregroundStyle(res.ok ? ShaveTheme.forest : ShaveTheme.crimson)
                                     .lineLimit(2)
                             } else {
                                 Text(L10n.t("Key 加密存于本机私有文件（仅当前用户可读，绝不写入 journal.json、不随云盘同步）；不支持联网工具时自动回退普通请求", "Key is encrypted in a local user-private file (never in journal.json or cloud sync). Auto-falls back if web search tool is unsupported."))
-                                    .font(.system(size: 12))
+                                    .font(.system(size: 13))
                                     .foregroundStyle(.tertiary)
                             }
                         }
@@ -251,7 +251,7 @@ struct SettingsView: View {
                 SectionCard {
                     VStack(alignment: .leading, spacing: 14) {
                         Text(L10n.t("器材库与品牌图标", "Gear Library & Brand Logos"))
-                            .font(.system(size: 16, weight: .semibold))
+                            .font(.system(size: 17.5, weight: .semibold))
 
                         FlowLayout(spacing: 10, lineSpacing: 10) {
                             Button {
@@ -306,14 +306,14 @@ struct SettingsView: View {
                 SectionCard {
                     VStack(alignment: .leading, spacing: 14) {
                         Text(L10n.t("数据与同步", "Data & Sync"))
-                            .font(.system(size: 16, weight: .semibold))
+                            .font(.system(size: 17.5, weight: .semibold))
 
                         let syncDate = Date(timeIntervalSinceReferenceDate: store.database.lastSync)
                         Text(L10n.t(
                             "\(store.database.entries.count) 篇日记 · \(store.database.overrides.count) 条器材规则 · 上次同步 \(syncDate.formatted(date: .abbreviated, time: .shortened))",
                             "\(store.database.entries.count) entries · \(store.database.overrides.count) gear rules · Last sync \(syncDate.formatted(date: .abbreviated, time: .shortened))"
                         ))
-                        .font(.system(size: 13))
+                        .font(.system(size: 14))
                         .foregroundStyle(.secondary)
 
                         FlowLayout(spacing: 10, lineSpacing: 10) {
@@ -370,21 +370,21 @@ struct SettingsView: View {
                         VStack(alignment: .leading, spacing: 12) {
                             HStack(spacing: 8) {
                                 Image(systemName: store.hasCloudSyncDirectory ? "icloud.and.arrow.up.fill" : "icloud")
-                                    .font(.system(size: 14.5))
+                                    .font(.system(size: 15.5))
                                     .foregroundStyle(store.hasCloudSyncDirectory ? ShaveTheme.accent : .secondary)
                                 Text(L10n.t("云盘双端同步", "Cloud Drive Sync"))
-                                    .font(.system(size: 14.5, weight: .semibold))
+                                    .font(.system(size: 15.5, weight: .semibold))
                                 cloudSyncStatusPill
                                 Spacer()
                             }
 
                             VStack(alignment: .leading, spacing: 6) {
                                 Text(L10n.t("绑定云盘同步目录", "Bound Cloud Sync Folder"))
-                                    .font(.system(size: 11.5, weight: .medium))
+                                    .font(.system(size: 12.5, weight: .medium))
                                     .foregroundStyle(.secondary)
                                 if store.hasCloudSyncDirectory {
                                     Text(store.cloudSyncDirectoryPath)
-                                        .font(.system(size: 12.5, design: .monospaced))
+                                        .font(.system(size: 13.5, design: .monospaced))
                                         .foregroundStyle(.primary)
                                         .textSelection(.enabled)
                                 } else {
@@ -392,7 +392,7 @@ struct SettingsView: View {
                                         "尚未配置（建议指向 Google Drive / iCloud / OneDrive 内的 WetShaveJournal_Sync/）",
                                         "Not configured (recommended: WetShaveJournal_Sync/ inside Google Drive, iCloud, or OneDrive)"
                                     ))
-                                    .font(.system(size: 12.5))
+                                    .font(.system(size: 13.5))
                                     .foregroundStyle(.tertiary)
                                 }
                             }
@@ -416,7 +416,7 @@ struct SettingsView: View {
                                             "上次云盘同步：\(lastDate.formatted(date: .abbreviated, time: .shortened))",
                                             "Last cloud sync: \(lastDate.formatted(date: .abbreviated, time: .shortened))"
                                         ))
-                                        .font(.system(size: 12))
+                                        .font(.system(size: 13))
                                         .foregroundStyle(.secondary)
                                     }
 
@@ -428,7 +428,7 @@ struct SettingsView: View {
                                                 ? "exclamationmark.triangle.fill"
                                                 : (result.status == .sameDirectory ? "info.circle.fill" : "checkmark.circle.fill")
                                         )
-                                        .font(.system(size: 12.5, weight: .medium))
+                                        .font(.system(size: 13.5, weight: .medium))
                                         .foregroundStyle(
                                             result.status == .error
                                                 ? ShaveTheme.crimson
@@ -500,7 +500,7 @@ struct SettingsView: View {
                                 "智能双向合并 journal.json（按 ID 与更新时间合并日记、器材规则、删除墓碑及未知扩展字段）并增量同步 CustomLogos/；启动时静默同步，保存后防抖 2 秒自动同步；写入前自动保留本地备份并采用原子替换。",
                                 "Smart bidirectional merge for journal.json (entries, gear rules, deletion tombstones, and extension fields) plus incremental CustomLogos/ sync. Silently syncs on launch and 2s after edits with automatic local backup and atomic replacement."
                             ))
-                            .font(.system(size: 12))
+                            .font(.system(size: 13))
                             .foregroundStyle(.tertiary)
                         }
                     }
@@ -520,14 +520,14 @@ struct SettingsView: View {
                             VStack(alignment: .leading, spacing: 4) {
                                 HStack(spacing: 8) {
                                     Text("WetShaveJournal")
-                                        .font(.system(size: 17, weight: .bold))
+                                        .font(.system(size: 18.5, weight: .bold))
                                     TagPill(text: "v\(AppMetadata.version)", color: ShaveTheme.accent)
                                 }
                                 Text(L10n.t(
                                     "专为传统湿剃爱好者打造的 macOS 原生 SOTD 日记、器材档案库与 AI 配装复盘工具。",
                                     "Native macOS SOTD journal, gear archive, randomizer, and AI shaving companion."
                                 ))
-                                .font(.system(size: 13))
+                                .font(.system(size: 14))
                                 .foregroundStyle(.secondary)
                             }
                             Spacer()
@@ -541,7 +541,7 @@ struct SettingsView: View {
                         )
                         .toggleStyle(.switch)
                         .tint(ShaveTheme.accent)
-                        .font(.system(size: 13.5))
+                        .font(.system(size: 14.5))
 
                         HStack(spacing: 12) {
                             Button {
@@ -567,7 +567,7 @@ struct SettingsView: View {
                                         ? "exclamationmark.triangle.fill"
                                         : (updateService.statusIsUpToDate ? "checkmark.circle.fill" : "sparkles")
                                 )
-                                .font(.system(size: 12.5, weight: .medium))
+                                .font(.system(size: 13.5, weight: .medium))
                                 .foregroundStyle(
                                     updateService.statusIsError
                                         ? ShaveTheme.crimson
@@ -577,17 +577,17 @@ struct SettingsView: View {
                             } else if !updateService.ignoredVersion.isEmpty {
                                 HStack(spacing: 6) {
                                     Text(L10n.t("已忽略版本 v\(updateService.ignoredVersion)", "Ignored v\(updateService.ignoredVersion)"))
-                                        .font(.system(size: 12))
+                                        .font(.system(size: 13))
                                         .foregroundStyle(.secondary)
                                     Button(L10n.t("清除忽略", "Reset")) {
                                         updateService.clearIgnoredVersion()
                                     }
                                     .buttonStyle(.link)
-                                    .font(.system(size: 12))
+                                    .font(.system(size: 13))
                                 }
                             } else {
                                 Text("GitHub · \(UpdateService.githubRepo)")
-                                    .font(.system(size: 12, design: .monospaced))
+                                    .font(.system(size: 13, design: .monospaced))
                                     .foregroundStyle(.tertiary)
                             }
                         }

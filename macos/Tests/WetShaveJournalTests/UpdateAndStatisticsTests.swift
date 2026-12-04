@@ -662,4 +662,403 @@ final class UpdateAndStatisticsTests: XCTestCase {
         XCTAssertEqual(info.version, "1.4.1")
         XCTAssertEqual(info.matchedAsset?.name, "WetShaveJournal-1.4.1-arm64.dmg")
     }
+
+    // MARK: - v1.4.7: Ed25519 发布者验签、RENAME_SWAP 原子交换与回滚、今日配装候选 ID 与统计严谨口径
+
+    func testEd25519SignedSHA256SumsVerificationAndTamperRejection() throws {
+        let privKey = Curve25519.Signing.PrivateKey()
+        let pubB64 = privKey.publicKey.rawRepresentation.base64EncodedString()
+        let sha = String(repeating: "e", count: 64)
+        let dmgName = "WetShaveJournal-1.4.7-arm64.dmg"
+        let baseBody = "\(sha)  \(dmgName)\n"
+        let payload = try XCTUnwrap(UpdateSecurityPolicy.canonicalSignedChecksumPayload(from: baseBody, tagName: "v1.4.7"))
+        let sigB64 = try privKey.signature(for: payload).base64EncodedString()
+        let signedManifest = baseBody + "# WSJ-ED25519-SIG-V1: \(sigB64)\n"
+
+        // 1. 合法 Ed25519 签名通过校验，且标准 parseSHA256Sums 仍兼容旧版读取
+        XCTAssertEqual(
+            UpdateSecurityPolicy.verifySignedSHA256Sums(signedManifest, tagName: "v1.4.7", matchingFileName: dmgName, publicKeyBase64: pubB64),
+            .verified(sha256Hex: sha)
+        )
+        XCTAssertEqual(
+            UpdateSecurityPolicy.parseSHA256Sums(signedManifest, matchingFileName: dmgName),
+            sha
+        )
+
+        // 2. 跨版本重放（Tag 不一致）必须拒绝
+        XCTAssertEqual(
+            UpdateSecurityPolicy.verifySignedSHA256Sums(signedManifest, tagName: "v1.4.8", matchingFileName: dmgName, publicKeyBase64: pubB64),
+            .invalidSignature
+        )
+
+        // 3. 篡改摘要行必须拒绝
+        let tampered = signedManifest.replacingOccurrences(of: sha, with: String(repeating: "f", count: 64))
+        XCTAssertEqual(
+            UpdateSecurityPolicy.verifySignedSHA256Sums(tampered, tagName: "v1.4.7", matchingFileName: dmgName, publicKeyBase64: pubB64),
+            .invalidSignature
+        )
+
+        // 4. 重复签名行必须拒绝
+        let dupSig = signedManifest + "# WSJ-ED25519-SIG-V1: \(sigB64)\n"
+        XCTAssertEqual(
+            UpdateSecurityPolicy.verifySignedSHA256Sums(dupSig, tagName: "v1.4.7", matchingFileName: dmgName, publicKeyBase64: pubB64),
+            .invalidSignature
+        )
+
+        // 5. 未签名清单返回 .unsigned（走 DMG 降级而不触发静默替换）
+        XCTAssertEqual(
+            UpdateSecurityPolicy.verifySignedSHA256Sums(baseBody, tagName: "v1.4.7", matchingFileName: dmgName, publicKeyBase64: pubB64),
+            .unsigned(sha256Hex: sha)
+        )
+    }
+
+    func testInPlaceAtomicSwapSuccessRollbackAndEd25519ServiceGate() async throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent("wsj_swap_\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: root) }
+
+        func makeFakeApp(at url: URL, version: String) throws {
+            let macosDir = url.appendingPathComponent("Contents/MacOS", isDirectory: true)
+            try fm.createDirectory(at: macosDir, withIntermediateDirectories: true)
+            let plist: [String: Any] = [
+                "CFBundleIdentifier": InPlaceUpdateCore.expectedBundleIdentifier,
+                "CFBundleExecutable": "WetShaveJournal",
+                "CFBundleShortVersionString": version,
+                "WSJReleaseVersion": version
+            ]
+            let plistData = try PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0)
+            try plistData.write(to: url.appendingPathComponent("Contents/Info.plist"))
+            let binURL = macosDir.appendingPathComponent("WetShaveJournal")
+            try Data("#!/bin/sh\necho \(version)\n".utf8).write(to: binURL)
+            try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: binURL.path)
+            try Data(version.utf8).write(to: url.appendingPathComponent("VERSION_MARKER"))
+        }
+
+        // A. RENAME_SWAP 成功 + 启动健康回执 → 替换成功且旧备份被清理
+        let appsDir = root.appendingPathComponent("AppsA", isDirectory: true)
+        let stagingA = root.appendingPathComponent("StageA", isDirectory: true)
+        try fm.createDirectory(at: appsDir, withIntermediateDirectories: true)
+        let targetA = appsDir.appendingPathComponent("WetShaveJournal.app", isDirectory: true)
+        let stagedA = stagingA.appendingPathComponent("WetShaveJournal.app", isDirectory: true)
+        let swapTempA = appsDir.appendingPathComponent(".WetShaveJournal.swap-A.app", isDirectory: true)
+        try makeFakeApp(at: targetA, version: "1.4.6.2")
+        try makeFakeApp(at: stagedA, version: "1.4.7")
+
+        let txA = UpdateTransaction(
+            transactionID: "tx-A",
+            expectedVersion: "1.4.7",
+            expectedBundleIdentifier: InPlaceUpdateCore.expectedBundleIdentifier,
+            oldPID: 0,
+            oldProcessStartMicros: 0,
+            oldExecutablePath: "",
+            targetAppPath: targetA.path,
+            stagedAppPath: stagedA.path,
+            stagingRootPath: stagingA.path,
+            swapTempAppPath: swapTempA.path,
+            verifiedDMGPath: root.appendingPathComponent("fake.dmg").path,
+            receiptPath: root.appendingPathComponent("receiptA.json").path,
+            outcomePath: root.appendingPathComponent("outcomeA.json").path,
+            createdAtISO: "2026-12-04T00:00:00Z"
+        )
+        let outcomeA = await InPlaceUpdateCore.executeSwapTransaction(
+            transaction: txA,
+            copyApp: { try fm.copyItem(at: $0, to: $1) },
+            verifyStagedApp: { await InPlaceUpdateCore.verifyStagedAppBundle(at: $0, expectedVersion: "1.4.7", runCodesignVerify: false) },
+            launchNewApp: { _ in true },
+            waitForStartupReceipt: {
+                UpdateStartupReceipt(
+                    transactionID: "tx-A",
+                    launchedVersion: "1.4.7",
+                    launchedBundleIdentifier: InPlaceUpdateCore.expectedBundleIdentifier,
+                    launchedAppPath: targetA.standardizedFileURL.path,
+                    launchedPID: 99999,
+                    confirmedAtISO: "2026-12-04T00:00:01Z"
+                )
+            }
+        )
+        XCTAssertEqual(outcomeA.status, "succeeded")
+        XCTAssertEqual(try String(contentsOf: targetA.appendingPathComponent("VERSION_MARKER")), "1.4.7")
+        XCTAssertFalse(fm.fileExists(atPath: swapTempA.path))
+        XCTAssertFalse(fm.fileExists(atPath: stagingA.path))
+
+        // B. 新版启动无回执（或版本错配）→ RENAME_SWAP 原子换回旧版 1.4.6.2，保留已校验 DMG
+        let appsDirB = root.appendingPathComponent("AppsB", isDirectory: true)
+        let stagingB = root.appendingPathComponent("StageB", isDirectory: true)
+        try fm.createDirectory(at: appsDirB, withIntermediateDirectories: true)
+        let targetB = appsDirB.appendingPathComponent("WetShaveJournal.app", isDirectory: true)
+        let stagedB = stagingB.appendingPathComponent("WetShaveJournal.app", isDirectory: true)
+        let swapTempB = appsDirB.appendingPathComponent(".WetShaveJournal.swap-B.app", isDirectory: true)
+        let preservedDMG = root.appendingPathComponent("WetShaveJournal-1.4.7-arm64.dmg")
+        try Data("verified-dmg".utf8).write(to: preservedDMG)
+        try makeFakeApp(at: targetB, version: "1.4.6.2")
+        try makeFakeApp(at: stagedB, version: "1.4.7")
+
+        let txB = UpdateTransaction(
+            transactionID: "tx-B",
+            expectedVersion: "1.4.7",
+            expectedBundleIdentifier: InPlaceUpdateCore.expectedBundleIdentifier,
+            oldPID: 0,
+            oldProcessStartMicros: 0,
+            oldExecutablePath: "",
+            targetAppPath: targetB.path,
+            stagedAppPath: stagedB.path,
+            stagingRootPath: stagingB.path,
+            swapTempAppPath: swapTempB.path,
+            verifiedDMGPath: preservedDMG.path,
+            receiptPath: root.appendingPathComponent("receiptB.json").path,
+            outcomePath: root.appendingPathComponent("outcomeB.json").path,
+            createdAtISO: "2026-12-04T00:00:00Z"
+        )
+        let outcomeB = await InPlaceUpdateCore.executeSwapTransaction(
+            transaction: txB,
+            copyApp: { try fm.copyItem(at: $0, to: $1) },
+            verifyStagedApp: { await InPlaceUpdateCore.verifyStagedAppBundle(at: $0, expectedVersion: "1.4.7", runCodesignVerify: false) },
+            launchNewApp: { _ in true },
+            waitForStartupReceipt: { nil }
+        )
+        XCTAssertEqual(outcomeB.status, "rolled_back")
+        XCTAssertEqual(try String(contentsOf: targetB.appendingPathComponent("VERSION_MARKER")), "1.4.6.2")
+        XCTAssertTrue(fm.fileExists(atPath: preservedDMG.path))
+        XCTAssertFalse(fm.fileExists(atPath: swapTempB.path))
+
+        // C. UpdateService 发布者 Ed25519 门禁：签名篡改阻止安装；未签名降级 DMG；合法签名触发 Helper 并退出
+        let priv = Curve25519.Signing.PrivateKey()
+        let pubB64 = priv.publicKey.rawRepresentation.base64EncodedString()
+        let dmgData = Data("signed-dmg-payload-1.4.7".utf8)
+        let dmgSHA = SHA256.hash(data: dmgData).map { String(format: "%02x", $0) }.joined()
+        let assetName = "WetShaveJournal-1.4.7-arm64.dmg"
+        let dlURL = URL(string: "https://github.com/anbangabab-design/WetShaveJournal/releases/download/v1.4.7/\(assetName)")!
+        let htmlURL = URL(string: "https://github.com/anbangabab-design/WetShaveJournal/releases/tag/v1.4.7")!
+        let asset = GitHubReleaseAsset(name: assetName, browserDownloadURL: dlURL.absoluteString, size: Int64(dmgData.count), digest: "sha256:\(dmgSHA)")
+        let release = GitHubReleaseInfo(tagName: "v1.4.7", version: "1.4.7", title: "v1.4.7", body: "", htmlURL: htmlURL, matchedAsset: asset, downloadURL: dlURL)
+        let checksumLine = "\(dmgSHA)  \(assetName)\n"
+        let validSig = try priv.signature(for: XCTUnwrap(UpdateSecurityPolicy.canonicalSignedChecksumPayload(from: checksumLine, tagName: "v1.4.7"))).base64EncodedString()
+
+        let helperDummy = root.appendingPathComponent("WetShaveJournalUpdater")
+        try Data("#!/bin/sh\n".utf8).write(to: helperDummy)
+        var manifestToServe = checksumLine + "# WSJ-ED25519-SIG-V1: \(validSig)\n"
+        var launchedHelpers: [URL] = []
+        var openedDMGs: [URL] = []
+        var quitCount = 0
+
+        let svc = UpdateService(
+            transport: MockUpdateTransport { req in
+                let cdn = URL(string: "https://objects.githubusercontent.com/SHA256SUMS.txt")!
+                return (Data(manifestToServe.utf8), HTTPURLResponse(url: cdn, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+            },
+            currentVersionProvider: { "1.4.6.2" },
+            installerOpener: { openedDMGs.append($0); return true },
+            applicationTerminator: { quitCount += 1 },
+            downloadsDirectoryProvider: { root.appendingPathComponent("Downloads", isDirectory: true) },
+            inPlaceEligibilityProvider: { .eligible(targetAppURL: targetA, helperURL: helperDummy) },
+            publisherPublicKeyProvider: { pubB64 },
+            inPlaceStager: { _, _, txID, baseDir in
+                let stRoot = baseDir.appendingPathComponent("staging/\(txID)", isDirectory: true)
+                let stApp = stRoot.appendingPathComponent("WetShaveJournal.app", isDirectory: true)
+                try! makeFakeApp(at: stApp, version: "1.4.7")
+                return .success((stApp, stRoot))
+            },
+            helperLauncher: { _, txURL in launchedHelpers.append(txURL) },
+            updateBaseDirectoryProvider: { root.appendingPathComponent("UpdateBase", isDirectory: true) },
+            persistPreferences: false
+        )
+
+        // C1. 非法签名 -> 拒绝安装，既不拉 Helper 也不开 DMG
+        manifestToServe = checksumLine + "# WSJ-ED25519-SIG-V1: " + Data(repeating: 0, count: 64).base64EncodedString() + "\n"
+        let st1 = root.appendingPathComponent("s1.tmp")
+        try dmgData.write(to: st1)
+        _ = try await svc.finalizeDownloadedTempFile(stagingURL: st1, release: release, asset: asset, httpResponse: nil, shouldQuitAfterOpening: { true }).get()
+        if case .failed = svc.downloadState {} else { XCTFail("Expected .failed on invalid Ed25519 signature") }
+        XCTAssertTrue(launchedHelpers.isEmpty)
+        XCTAssertTrue(openedDMGs.isEmpty)
+        XCTAssertEqual(quitCount, 0)
+
+        // C2. 未签名 -> 降级打开已校验 DMG，不拉 Helper
+        manifestToServe = checksumLine
+        let st2 = root.appendingPathComponent("s2.tmp")
+        try dmgData.write(to: st2)
+        _ = try await svc.finalizeDownloadedTempFile(stagingURL: st2, release: release, asset: asset, httpResponse: nil, shouldQuitAfterOpening: { true }).get()
+        XCTAssertTrue(launchedHelpers.isEmpty)
+        XCTAssertEqual(openedDMGs.count, 1)
+        XCTAssertEqual(quitCount, 1)
+
+        // C3. 合法 Ed25519 签名 -> 静默解包、写事务、关弹窗后拉起 Helper 并退出
+        openedDMGs.removeAll()
+        quitCount = 0
+        manifestToServe = checksumLine + "# WSJ-ED25519-SIG-V1: \(validSig)\n"
+        svc.availableRelease = release
+        let st3 = root.appendingPathComponent("s3.tmp")
+        try dmgData.write(to: st3)
+        _ = try await svc.finalizeDownloadedTempFile(stagingURL: st3, release: release, asset: asset, httpResponse: nil, shouldQuitAfterOpening: { true }).get()
+        XCTAssertNil(svc.availableRelease)
+        XCTAssertTrue(launchedHelpers.isEmpty, "Helper must wait until sheet dismissal completes")
+        svc.updateSheetDidDismiss()
+        XCTAssertEqual(launchedHelpers.count, 1)
+        XCTAssertTrue(openedDMGs.isEmpty)
+        XCTAssertEqual(quitCount, 1)
+    }
+
+    func testSetupAdvisorCodecRespectsCoreFourLocksBidirectionalCompatibilityAndCandidateIDs() throws {
+        func makeItem(
+            id: String,
+            category: GearCategory,
+            brand: String,
+            name: String,
+            model: String,
+            razorType: RazorType? = nil,
+            material: String? = nil,
+            plateType: PlateType? = nil,
+            gapOrSpec: String? = nil,
+            bladeType: BladeType? = nil,
+            status: GearStatus = .active
+        ) -> GearItem {
+            GearItem(
+                id: id,
+                category: category,
+                canonicalKey: id,
+                brand: brand,
+                name: name,
+                model: model,
+                count: 6,
+                lastUsedDate: "2026-01-01",
+                rawKeys: [id],
+                isPending: false,
+                razorType: razorType,
+                isAdjustable: false,
+                isSlant: false,
+                material: material,
+                plateType: plateType,
+                gapOrSpec: gapOrSpec,
+                bladeType: bladeType,
+                isSample: false,
+                status: status
+            )
+        }
+
+        let razorDE1 = makeItem(id: "r1", category: .razor, brand: "Blackland", name: "Blackland Blackbird", model: "Blackbird", razorType: .de, material: "钛合金", plateType: .sb, gapOrSpec: "0.85")
+        let razorDE2 = makeItem(id: "r2", category: .razor, brand: "Blackland", name: "Blackland Blackbird", model: "Blackbird", razorType: .de, material: "黄铜", plateType: .oc, gapOrSpec: "1.10")
+        let razorAC = makeItem(id: "r3", category: .razor, brand: "Blackland", name: "Blackland Vector", model: "Vector", razorType: .seAC)
+        let bladeDE = makeItem(id: "b1", category: .blade, brand: "Astra", name: "Astra SP", model: "SP", bladeType: .de, status: .inStock)
+        let bladeAC = makeItem(id: "b2", category: .blade, brand: "Feather", name: "Feather Pro", model: "Pro", bladeType: .ac, status: .inStock)
+        let brush = makeItem(id: "br1", category: .brush, brand: "Simpson", name: "Simpson Chubby 2", model: "Chubby 2")
+        let soap = makeItem(id: "s1", category: .soap, brand: "B&M", name: "Seville", model: "Seville")
+        let bowl = makeItem(id: "bw1", category: .bowl, brand: "Captain's Choice", name: "Copper Bowl", model: "Copper Bowl")
+
+        let eligible: [GearCategory: [GearItem]] = [
+            .razor: [razorDE1, razorDE2, razorAC],
+            .blade: [bladeDE, bladeAC],
+            .brush: [brush],
+            .soap: [soap],
+            .bowl: [bowl]
+        ]
+
+        // 1. 核心四件 + 锁定 AC 刀片 -> 剃须刀候选自动收敛到 SE·AC，且不包含剃须碗
+        let coreFour: Set<GearCategory> = [.razor, .blade, .brush, .soap]
+        let reqLockedAC = SetupAdvisorCodec.buildRequest(
+            requirement: "gentle shave",
+            enabledCategories: coreFour,
+            lockedItems: [.blade: bladeAC],
+            eligibleByCategory: eligible,
+            comboStats: [],
+            isEnglish: true
+        )
+        XCTAssertEqual(reqLockedAC.candidatesByCategory[.razor]?.map(\.item.id), ["r3"])
+        XCTAssertNil(reqLockedAC.candidatesByCategory[.blade])
+        XCTAssertNil(reqLockedAC.candidatesByCategory[.bowl])
+
+        // 即使模型越界试图篡改锁定刀片或填了未启用的剃须碗，客户端硬校验必须拦截
+        let halluJSON = #"{"razorId":"R1","bladeId":"B1","brushId":"BR1","soapId":"S1","bowlId":"BW1","reason":"Matched AC setup"}"#
+        let resAC = try SetupAdvisorCodec.resolveResponse(jsonString: halluJSON, request: reqLockedAC)
+        XCTAssertEqual(resAC.selectedItems[.razor]?.id, "r3")
+        XCTAssertNil(resAC.selectedItems[.blade], "Locked blade must not be overwritten")
+        XCTAssertNil(resAC.selectedItems[.bowl], "Disabled category must not be returned")
+        XCTAssertEqual(resAC.selectedItems[.brush]?.id, "br1")
+        XCTAssertEqual(resAC.selectedItems[.soap]?.id, "s1")
+
+        // 2. 同名不同材质/底板（Blackbird 钛 vs 黄铜）通过候选 ID R2 精准区分，绝不子串误选 R1
+        let reqNoLock = SetupAdvisorCodec.buildRequest(
+            requirement: "brass open comb",
+            enabledCategories: coreFour,
+            lockedItems: [:],
+            eligibleByCategory: eligible,
+            comboStats: [],
+            isEnglish: true
+        )
+        let exactIDJSON = #"{"razorId":"R2","bladeId":"B1","brushId":"BR1","soapId":"S1","reason":"Picked brass OC Blackbird"}"#
+        let resExact = try SetupAdvisorCodec.resolveResponse(jsonString: exactIDJSON, request: reqNoLock)
+        XCTAssertEqual(resExact.selectedItems[.razor]?.id, "r2")
+        XCTAssertEqual(resExact.selectedItems[.razor]?.material, "黄铜")
+    }
+
+    func testStatisticsEngineV147RigorousDenominatorsAttributionContinuousMonthsAndBladeCycles() {
+        let entries = [
+            // 2025-11-01：单刀单片，无痛 BBS，热敷是，记录 1st
+            JournalEntry(id: "e1", date: "2025-11-01", fields: [
+                JournalField(label: "剃须刀", value: "Blackbird"),
+                JournalField(label: "刀片", value: "Astra SP 1st"),
+                JournalField(label: "是否热敷", value: "是"),
+                JournalField(label: "过程", value: "顺横无痛BBS")
+            ]),
+            // 2025-11-01 同日第二篇（测试去重日历日间隔 + 2nd + 无肤感记录不计入分母）
+            JournalEntry(id: "e2", date: "2025-11-01", fields: [
+                JournalField(label: "剃须刀", value: "Blackbird"),
+                JournalField(label: "刀片", value: "Astra SP 2nd"),
+                JournalField(label: "过程", value: "顺DFS")
+            ]),
+            // 2025-11-02（间隔 1 天）：3rd，微痛 DFS，热敷留空 -> 归入「未知」
+            JournalEntry(id: "e3", date: "2025-11-02", fields: [
+                JournalField(label: "剃须刀", value: "Blackbird"),
+                JournalField(label: "刀片", value: "Astra SP 3rd"),
+                JournalField(label: "过程", value: "顺横微痛DFS")
+            ]),
+            // 2026-01-05（跳过 2025-12 空白月！）：新 1st 封口前轮（完整 1 轮=3 次），双刀对比篇不可归因单品舒适度
+            JournalEntry(id: "e4", date: "2026-01-05", fields: [
+                JournalField(label: "剃须刀1", value: "Blackbird"),
+                JournalField(label: "剃须刀2", value: "Overlander"),
+                JournalField(label: "刀片1", value: "Astra SP 1st"),
+                JournalField(label: "刀片2", value: "Feather 2nd"),
+                JournalField(label: "过程", value: "顺横刺痛CCS")
+            ]),
+            // 2026-01-08（间隔 3 天）：Astra SP 2nd（进行中轮次=2）
+            JournalEntry(id: "e5", date: "2026-01-08", fields: [
+                JournalField(label: "剃须刀", value: "Blackbird"),
+                JournalField(label: "刀片", value: "Astra SP 2nd"),
+                JournalField(label: "过程", value: "顺横无痛BBS")
+            ])
+        ]
+
+        let snapshot = StatisticsEngine.buildSnapshot(database: JournalDatabase(entries: entries), revision: 1, isEnglish: false)
+
+        // 1. 连续月度序列补零，空白月 2025-12 频次为 0 且比率为 nil（折线断开）
+        XCTAssertEqual(snapshot.monthlyTrend.map(\.month), ["2025-11", "2025-12", "2026-01"])
+        let dec = snapshot.monthlyTrend[1]
+        XCTAssertEqual(dec.count, 0)
+        XCTAssertNil(dec.painlessRate)
+        XCTAssertNil(dec.bbsRate)
+
+        // 2. 单品舒适度严格归因：e4 双刀刺痛不计入 Blackbird 单品统计；e2 无肤感不计入肤感分母
+        let bbComfort = snapshot.razorComfortStats.first { $0.displayName.contains("Blackbird") }
+        XCTAssertEqual(bbComfort?.attributableShaves, 4) // e1, e2, e3, e5
+        XCTAssertEqual(bbComfort?.validIrritationCount, 3) // e1(无痛), e3(微痛), e5(无痛)
+        XCTAssertEqual(bbComfort?.painlessCount, 2)
+        XCTAssertNil(snapshot.razorComfortStats.first { $0.displayName.contains("Overlander") })
+
+        // 3. 去重日历日间隔：11-01→11-02 (1天), 11-02→01-05 (64天 -> 4天+), 01-05→01-08 (3天)
+        XCTAssertEqual(snapshot.intervalBucketDistribution.first(where: { $0.name == "1 天" })?.count, 1)
+        XCTAssertEqual(snapshot.intervalBucketDistribution.first(where: { $0.name == "3 天" })?.count, 1)
+        XCTAssertEqual(snapshot.intervalBucketDistribution.first(where: { $0.name == "4 天+" })?.count, 1)
+
+        // 4. 刀片寿命严格区分完整轮次 vs 进行中轮次
+        let astra = snapshot.bladeLongevityStats.first { $0.bladeName == "Astra SP" }
+        XCTAssertEqual(astra?.completedCycleCount, 1)
+        XCTAssertEqual(astra?.avgCompletedCycleUses, 3.0)
+        XCTAssertEqual(astra?.inProgressUseCount, 2)
+        XCTAssertEqual(astra?.validIrritationCount, 3) // e1, e3, e5 (单刀片可归因且有肤感)
+        XCTAssertEqual(astra?.painlessCount, 2)
+
+        // 5. 习惯对比包含显式「未知」桶
+        XCTAssertTrue(snapshot.habitComfortStats.contains { $0.groupID == "hotTowel" && $0.bucket == "unknown" && $0.totalCount == 4 })
+        XCTAssertTrue(snapshot.habitComfortStats.contains { $0.groupID == "hotTowel" && $0.bucket == "yes" && $0.painlessCount == 1 })
+    }
 }

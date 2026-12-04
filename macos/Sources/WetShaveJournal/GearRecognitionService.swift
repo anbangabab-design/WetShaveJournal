@@ -124,6 +124,13 @@ private struct PhotoSOTDPayload: Decodable {
 }
 
 private struct SetupRecommendationPayload: Decodable {
+    let razorId: String?
+    let bladeId: String?
+    let brushId: String?
+    let soapId: String?
+    let bowlId: String?
+    let preShaveId: String?
+    let afterShaveId: String?
     let razor: String?
     let blade: String?
     let brush: String?
@@ -132,6 +139,282 @@ private struct SetupRecommendationPayload: Decodable {
     let preShave: String?
     let afterShave: String?
     let reason: String?
+}
+
+/// 纯函数 AI 配装请求构造与严格候选 ID 响应解析器（无子串误匹配、强制尊重参与品类与锁定槽位）
+enum SetupAdvisorCodec {
+    struct PreparedRequest {
+        let enabledCategories: Set<GearCategory>
+        let lockedItems: [GearCategory: GearItem]
+        let candidatesByCategory: [GearCategory: [(candidateID: String, item: GearItem)]]
+        let candidateByID: [String: (category: GearCategory, item: GearItem)]
+        let systemPrompt: String
+        let userPrompt: String
+    }
+
+    private static func prefix(for category: GearCategory) -> String {
+        switch category {
+        case .razor: return "R"
+        case .blade: return "B"
+        case .brush: return "BR"
+        case .soap: return "S"
+        case .bowl: return "BW"
+        case .preShave: return "PR"
+        case .afterShave: return "AF"
+        }
+    }
+
+    static func buildRequest(
+        requirement: String,
+        enabledCategories: Set<GearCategory>,
+        lockedItems: [GearCategory: GearItem],
+        eligibleByCategory: [GearCategory: [GearItem]],
+        comboStats: [RazorBladeComboStat],
+        isEnglish: Bool
+    ) -> PreparedRequest {
+        let langHint = isEnglish ? "English" : "Simplified Chinese"
+        var candidatesByCategory: [GearCategory: [(candidateID: String, item: GearItem)]] = [:]
+        var candidateByID: [String: (category: GearCategory, item: GearItem)] = [:]
+        var candidateIDByIdentity: [GearIdentity: String] = [:]
+
+        // 仅保留已启用的锁定槽位
+        let activeLocked = lockedItems.filter { enabledCategories.contains($0.key) }
+        var lockedLines: [String] = []
+        var invLines: [String] = []
+
+        for cat in GearCategory.allCases where enabledCategories.contains(cat) {
+            if let locked = activeLocked[cat] {
+                let idTag = "\(prefix(for: cat))_LOCKED"
+                candidateIDByIdentity[GearIdentity(item: locked)] = idTag
+                lockedLines.append("\(cat.rawValue): [\(idTag)] \(describeItem(locked))")
+                continue
+            }
+
+            let rawPool = eligibleByCategory[cat] ?? []
+            let filteredPool: [GearItem]
+            if cat == .blade, let lockedRazor = activeLocked[.razor] {
+                filteredPool = GearCatalogService.eligibleDrawItems(in: rawPool, category: .blade, matchingRazor: lockedRazor)
+            } else if cat == .razor, let lockedBlade = activeLocked[.blade] {
+                filteredPool = GearCatalogService.eligibleDrawItems(in: rawPool, category: .razor, matchingBlade: lockedBlade)
+            } else {
+                filteredPool = rawPool
+            }
+
+            let capped = Array(filteredPool.prefix(50))
+            var entries: [(String, GearItem)] = []
+            var parts: [String] = []
+            for (idx, item) in capped.enumerated() {
+                let cid = "\(prefix(for: cat))\(idx + 1)"
+                entries.append((cid, item))
+                candidateByID[cid] = (cat, item)
+                candidateIDByIdentity[GearIdentity(item: item)] = cid
+                parts.append("[\(cid)] \(describeItem(item))")
+            }
+            candidatesByCategory[cat] = entries
+            if !parts.isEmpty {
+                invLines.append("\(cat.rawValue): \(parts.joined(separator: "; "))")
+            } else {
+                invLines.append("\(cat.rawValue): (none available)")
+            }
+        }
+
+        // 仅保留本次候选池与锁定装备都包含在内的历史组合（防止向 AI 注入已出/非兼容历史搭配）
+        let razorAllowed = Set(
+            (activeLocked[.razor].map { [GearIdentity(item: $0)] } ?? [])
+                + (candidatesByCategory[.razor]?.map { GearIdentity(item: $0.item) } ?? [])
+        )
+        let bladeAllowed = Set(
+            (activeLocked[.blade].map { [GearIdentity(item: $0)] } ?? [])
+                + (candidatesByCategory[.blade]?.map { GearIdentity(item: $0.item) } ?? [])
+        )
+
+        let relevantCombos = comboStats.filter { stat in
+            enabledCategories.contains(.razor)
+                && enabledCategories.contains(.blade)
+                && razorAllowed.contains(stat.razorIdentity)
+                && bladeAllowed.contains(stat.bladeIdentity)
+        }
+
+        let topGolden = relevantCombos
+            .filter { $0.validIrritationCount >= 2 && $0.stingingCount == 0 }
+            .sorted { $0.comfortScore > $1.comfortScore }
+            .prefix(10)
+            .map { stat -> String in
+                let rTag = candidateIDByIdentity[stat.razorIdentity] ?? stat.razorDisplayName
+                let bTag = candidateIDByIdentity[stat.bladeIdentity] ?? stat.bladeName
+                return "[\(rTag)] \(stat.razorDisplayName) + [\(bTag)] \(stat.bladeName) (uses:\(stat.uses), painless:\(Int(stat.painlessRate * 100))% n=\(stat.validIrritationCount), BBS:\(Int(stat.bbsRate * 100))% n=\(stat.validResultCount))"
+            }
+            .joined(separator: "; ")
+
+        let warningCombos = relevantCombos
+            .filter { $0.stingingCount > 0 }
+            .sorted { $0.stingingCount > $1.stingingCount }
+            .prefix(8)
+            .map { stat -> String in
+                let rTag = candidateIDByIdentity[stat.razorIdentity] ?? stat.razorDisplayName
+                let bTag = candidateIDByIdentity[stat.bladeIdentity] ?? stat.bladeName
+                return "[\(rTag)] \(stat.razorDisplayName) + [\(bTag)] \(stat.bladeName) (stinging:\(stat.stingingCount)/\(stat.validIrritationCount))"
+            }
+            .joined(separator: "; ")
+
+        let requestedFieldKeys: [String] = GearCategory.allCases
+            .filter { enabledCategories.contains($0) && activeLocked[$0] == nil }
+            .map { jsonFieldKey(for: $0) }
+
+        let systemPrompt = """
+        You are a wet-shaving setup advisor. Recommend ONE cohesive SOTD setup strictly by returning candidate IDs from the provided eligible inventory.
+        Return ONLY a valid JSON object (no markdown fences):
+        {
+          "razorId": "<candidate ID like R1, or null if locked/disabled>",
+          "bladeId": "<candidate ID like B1 matching razor type, or null if locked/disabled/straight razor>",
+          "brushId": "<candidate ID like BR1, or null if locked/disabled>",
+          "soapId": "<candidate ID like S1, or null if locked/disabled>",
+          "bowlId": "<candidate ID like BW1, or null if locked/disabled>",
+          "preShaveId": "<candidate ID like PR1, or null if locked/disabled>",
+          "afterShaveId": "<candidate ID like AF1, or null if locked/disabled>",
+          "reason": "2-3 concise sentences in \(langHint) explaining why this pairing fits the request and any locked gear"
+        }
+        CRITICAL RULES:
+        1. ONLY fill these unlocked enabled fields: [\(requestedFieldKeys.joined(separator: ", "))]. Return null for every other field.
+        2. Return EXACT candidate IDs (e.g. "R1", "B3", "BR2") from the candidate lists below. NEVER invent IDs or names.
+        3. Blade type MUST strictly match the razor (including any locked razor/blade): DE/SE·半DE/Twin Blade -> blade:DE; SE·AC/替刃 -> blade:AC; SE·GEM -> blade:GEM; SE·Injector -> blade:Injector; 盒刀 -> blade:盒刀头; 直剃 -> null.
+        4. Avoid combinations in the high-stinging list when the user asks for gentle/painless shaves.
+        """
+
+        let enabledList = GearCategory.allCases.filter { enabledCategories.contains($0) }.map(\.rawValue).joined(separator: ", ")
+        let userPrompt = """
+        User request: \(requirement)
+        Enabled categories: \(enabledList)
+
+        Locked gear (MUST keep unchanged and build around them):
+        \(lockedLines.isEmpty ? "none" : lockedLines.joined(separator: "\n"))
+
+        Selectable candidates by category:
+        \(invLines.isEmpty ? "none" : invLines.joined(separator: "\n"))
+
+        Proven painless combos among candidates: \(topGolden.isEmpty ? "none" : topGolden)
+        High-stinging combos among candidates to avoid: \(warningCombos.isEmpty ? "none" : warningCombos)
+        """
+
+        return PreparedRequest(
+            enabledCategories: enabledCategories,
+            lockedItems: activeLocked,
+            candidatesByCategory: candidatesByCategory,
+            candidateByID: candidateByID,
+            systemPrompt: systemPrompt,
+            userPrompt: userPrompt
+        )
+    }
+
+    static func resolveResponse(
+        jsonString: String,
+        request: PreparedRequest
+    ) throws -> AISetupRecommendation {
+        guard let data = jsonString.data(using: .utf8),
+              let parsed = try? JSONDecoder().decode(SetupRecommendationPayload.self, from: data) else {
+            throw AIClientError.invalidResponse
+        }
+
+        func pick(for cat: GearCategory, idValue: String?, legacyValue: String?) -> GearItem? {
+            guard request.enabledCategories.contains(cat),
+                  request.lockedItems[cat] == nil else {
+                return nil
+            }
+            let candidates = request.candidatesByCategory[cat] ?? []
+            if let rawID = cleanToken(idValue) {
+                let upper = rawID.uppercased()
+                if let hit = request.candidateByID[upper], hit.category == cat {
+                    return hit.item
+                }
+            }
+            // 若模型误填了旧键或精确全名，仅接受唯一精确匹配，绝不做模糊子串匹配
+            let fallbackToken = cleanToken(idValue) ?? cleanToken(legacyValue)
+            if let exactToken = fallbackToken {
+                let upper = exactToken.uppercased()
+                if let hit = request.candidateByID[upper], hit.category == cat {
+                    return hit.item
+                }
+                let lower = exactToken.lowercased()
+                let exactMatches = candidates.filter {
+                    $0.item.canonicalDisplayName.lowercased() == lower || $0.item.name.lowercased() == lower
+                }
+                if exactMatches.count == 1 {
+                    return exactMatches[0].item
+                }
+            }
+            return nil
+        }
+
+        var selected: [GearCategory: GearItem] = [:]
+        if let item = pick(for: .razor, idValue: parsed.razorId, legacyValue: parsed.razor) { selected[.razor] = item }
+        if let item = pick(for: .blade, idValue: parsed.bladeId, legacyValue: parsed.blade) { selected[.blade] = item }
+        if let item = pick(for: .brush, idValue: parsed.brushId, legacyValue: parsed.brush) { selected[.brush] = item }
+        if let item = pick(for: .soap, idValue: parsed.soapId, legacyValue: parsed.soap) { selected[.soap] = item }
+        if let item = pick(for: .bowl, idValue: parsed.bowlId, legacyValue: parsed.bowl) { selected[.bowl] = item }
+        if let item = pick(for: .preShave, idValue: parsed.preShaveId, legacyValue: parsed.preShave) { selected[.preShave] = item }
+        if let item = pick(for: .afterShave, idValue: parsed.afterShaveId, legacyValue: parsed.afterShave) { selected[.afterShave] = item }
+
+        // 二次双向兼容硬校验（保护锁定槽位不动，修正未锁定的冲突项）
+        let effectiveRazor = request.lockedItems[.razor] ?? selected[.razor]
+
+        if let razor = effectiveRazor,
+           request.enabledCategories.contains(.blade),
+           request.lockedItems[.blade] == nil {
+            if let rType = razor.razorType, !rType.requiresBlade {
+                selected.removeValue(forKey: .blade)
+            } else if let blade = selected[.blade], !GearCatalogService.isCompatible(razor: razor, blade: blade) {
+                let pool = (request.candidatesByCategory[.blade] ?? []).map(\.item)
+                selected[.blade] = GearCatalogService.eligibleDrawItems(in: pool, category: .blade, matchingRazor: razor).first
+            }
+        }
+
+        if let lockedBlade = request.lockedItems[.blade],
+           request.enabledCategories.contains(.razor),
+           request.lockedItems[.razor] == nil,
+           let razor = selected[.razor],
+           !GearCatalogService.isCompatible(razor: razor, blade: lockedBlade) {
+            let pool = (request.candidatesByCategory[.razor] ?? []).map(\.item)
+            selected[.razor] = GearCatalogService.eligibleDrawItems(in: pool, category: .razor, matchingBlade: lockedBlade).first
+        }
+
+        let cleanReason = (parsed.reason ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        return AISetupRecommendation(selectedItems: selected, reason: cleanReason)
+    }
+
+    private static func jsonFieldKey(for category: GearCategory) -> String {
+        switch category {
+        case .razor: return "razorId"
+        case .blade: return "bladeId"
+        case .brush: return "brushId"
+        case .soap: return "soapId"
+        case .bowl: return "bowlId"
+        case .preShave: return "preShaveId"
+        case .afterShave: return "afterShaveId"
+        }
+    }
+
+    private static func describeItem(_ item: GearItem) -> String {
+        var meta: [String] = ["uses:\(item.count)"]
+        if !item.lastUsedDate.isEmpty { meta.append("last:\(item.lastUsedDate)") }
+        if let rt = item.razorType { meta.append(rt.shortLabel) }
+        if let bt = item.bladeType { meta.append("blade:\(bt.rawValue)") }
+        if let pt = item.plateType { meta.append(pt.rawValue) }
+        if let gap = item.gapOrSpec, !gap.isEmpty { meta.append("gap:\(gap)") }
+        if let mat = item.material, !mat.isEmpty { meta.append(mat) }
+        if item.isAdjustable { meta.append("adjustable") }
+        if item.isSlant { meta.append("slant") }
+        if let bm = item.brushMaterial { meta.append(bm.rawValue) }
+        if let ks = item.knotSize, !ks.isEmpty { meta.append(ks) }
+        if item.isSample { meta.append("sample") }
+        return "\(item.canonicalDisplayName) [\(meta.joined(separator: ","))]"
+    }
+
+    private static func cleanToken(_ raw: String?) -> String? {
+        guard let raw else { return nil }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty || trimmed.lowercased() == "null" { return nil }
+        return trimmed
+    }
 }
 
 // MARK: - SOTD 照片等比缩放与 JPEG 压缩工具（长边 <= 1280px，质量 0.82，节省 Token 并提速）
@@ -975,97 +1258,37 @@ actor WebGearRecognizer {
         )
     }
 
-    // MARK: - AI 功能 ③：AI 智能配装顾问
+    // MARK: - AI 功能 ③：AI 智能配装顾问（基于候选 ID、参与品类与锁定槽位联动）
 
     func recommendSetup(
         requirement: String,
+        enabledCategories: Set<GearCategory> = Set(GearCategory.allCases),
+        lockedItems: [GearCategory: GearItem] = [:],
         eligibleByCategory: [GearCategory: [GearItem]],
         comboStats: [RazorBladeComboStat],
         aiConfig: AIConfig
     ) async throws -> AISetupRecommendation {
         guard aiConfig.isReady else { throw AIClientError.apiNotEnabled }
 
-        let langHint = L10n.isEnglish ? "English" : "Simplified Chinese"
-        var invLines: [String] = []
-        for cat in GearCategory.allCases {
-            let list = eligibleByCategory[cat] ?? []
-            let summary = list.prefix(50).map { item -> String in
-                var meta: [String] = ["uses:\(item.count)"]
-                if !item.lastUsedDate.isEmpty { meta.append("last:\(item.lastUsedDate)") }
-                if let rt = item.razorType { meta.append(rt.shortLabel) }
-                if let bt = item.bladeType { meta.append("blade:\(bt.rawValue)") }
-                if let pt = item.plateType { meta.append(pt.rawValue) }
-                if let gap = item.gapOrSpec, !gap.isEmpty { meta.append("gap:\(gap)") }
-                if item.isAdjustable { meta.append("adjustable") }
-                if item.isSlant { meta.append("slant") }
-                if let bm = item.brushMaterial { meta.append(bm.rawValue) }
-                if let ks = item.knotSize { meta.append(ks) }
-                if item.isSample { meta.append("sample") }
-                return "\(item.name) [\(meta.joined(separator: ","))]"
-            }.joined(separator: "; ")
-            invLines.append("\(cat.rawValue): \(summary)")
-        }
-
-        let topGolden = comboStats.filter { $0.uses >= 2 && $0.stingingCount == 0 }.prefix(10)
-            .map { "\($0.razorName) + \($0.bladeName) (uses:\($0.uses), painless:\(Int($0.painlessRate * 100))%, BBS:\(Int($0.bbsRate * 100))%)" }
-            .joined(separator: "; ")
-        let warningCombos = comboStats.filter { $0.stingingCount > 0 }.prefix(8)
-            .map { "\($0.razorName) + \($0.bladeName) (stinging:\($0.stingingCount)/\($0.uses))" }
-            .joined(separator: "; ")
-
-        let systemPrompt = """
-        You are a wet-shaving setup advisor. Recommend ONE cohesive SOTD setup strictly from the user's eligible in-hand gear list.
-        Return ONLY a valid JSON object (no markdown fences):
-        {
-          "razor": "<exact name from 剃须刀 list>",
-          "blade": "<exact name from 刀片 list matching razor type, or null if straight razor>",
-          "brush": "<exact name from 剃须刷 list>",
-          "soap": "<exact name from 剃须皂 list>",
-          "bowl": "<exact name from 剃须碗 list or null>",
-          "preShave": "<exact name from 须前 list or null>",
-          "afterShave": "<exact name from 须后 list or null>",
-          "reason": "2-3 concise sentences in \(langHint) explaining why this pairing fits the request"
-        }
-        CRITICAL RULES:
-        1. You MUST pick exact names present in the provided inventory.
-        2. Blade type MUST strictly match razor type: DE/SE·半DE/Twin Blade -> blade:DE; SE·AC/替刃 -> blade:AC; SE·GEM -> blade:GEM; SE·Injector -> blade:Injector; 盒刀 -> blade:盒刀头; 直剃 -> null.
-        3. Avoid combinations in the high-stinging list when the user asks for gentle/painless shaves.
-        """
-
-        let userPrompt = """
-        User request: \(requirement)
-
-        Eligible in-hand gear:
-        \(invLines.joined(separator: "\n"))
-
-        Proven painless combos: \(topGolden.isEmpty ? "none" : topGolden)
-        High-stinging combos to avoid: \(warningCombos.isEmpty ? "none" : warningCombos)
-        """
+        let prepared = SetupAdvisorCodec.buildRequest(
+            requirement: requirement,
+            enabledCategories: enabledCategories,
+            lockedItems: lockedItems,
+            eligibleByCategory: eligibleByCategory,
+            comboStats: comboStats,
+            isEnglish: L10n.isEnglish
+        )
 
         let completion = try await chatCompletion(
-            system: systemPrompt,
-            user: userPrompt,
+            system: prepared.systemPrompt,
+            user: prepared.userPrompt,
             config: aiConfig,
             useWebSearch: false,
             temperature: 0.35
         )
 
         let jsonStr = AIClient.extractJSONObjectString(from: completion.content)
-        guard let data = jsonStr.data(using: .utf8),
-              let parsed = try? JSONDecoder().decode(SetupRecommendationPayload.self, from: data) else {
-            throw AIClientError.invalidResponse
-        }
-
-        return AISetupRecommendation(
-            razorName: Self.cleanStr(parsed.razor),
-            bladeName: Self.cleanStr(parsed.blade),
-            brushName: Self.cleanStr(parsed.brush),
-            soapName: Self.cleanStr(parsed.soap),
-            bowlName: Self.cleanStr(parsed.bowl),
-            preShaveName: Self.cleanStr(parsed.preShave),
-            afterShaveName: Self.cleanStr(parsed.afterShave),
-            reason: Self.cleanStr(parsed.reason) ?? ""
-        )
+        return try SetupAdvisorCodec.resolveResponse(jsonString: jsonStr, request: prepared)
     }
 
     // MARK: - AI 功能 ④：AI 个人湿剃复盘诊断

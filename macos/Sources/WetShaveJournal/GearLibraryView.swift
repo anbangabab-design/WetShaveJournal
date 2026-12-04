@@ -143,9 +143,9 @@ struct GearLibraryView: View {
                                     resetCategoryFilters()
                                 } label: {
                                     Text(cat.displayName)
-                                        .font(.system(size: 13.5, weight: active ? .semibold : .medium))
-                                        .padding(.horizontal, 14)
-                                        .padding(.vertical, 7.5)
+                                        .font(.system(size: 14.5, weight: active ? .semibold : .medium))
+                                        .padding(.horizontal, 14.5)
+                                        .padding(.vertical, 8)
                                         .background(
                                             Capsule().fill(active ? ShaveTheme.accent : ShaveTheme.cardBackground(scheme))
                                         )
@@ -173,7 +173,7 @@ struct GearLibraryView: View {
                         showAIAuditSheet = true
                     } label: {
                         Label(L10n.t("AI 体检", "AI Audit"), systemImage: "sparkles")
-                            .font(.system(size: 13.5, weight: .medium))
+                            .font(.system(size: 14, weight: .medium))
                     }
                     .buttonStyle(.bordered)
                     .disabled(store.isReadOnlyProtected)
@@ -182,7 +182,7 @@ struct GearLibraryView: View {
                         showNewGearSheet = true
                     } label: {
                         Label(L10n.t("新增", "Add"), systemImage: "plus")
-                            .font(.system(size: 13.5, weight: .medium))
+                            .font(.system(size: 14, weight: .medium))
                     }
                     .buttonStyle(.bordered)
                     .disabled(store.isReadOnlyProtected)
@@ -192,11 +192,11 @@ struct GearLibraryView: View {
                 HStack(spacing: 10) {
                     HStack(spacing: 7) {
                         Image(systemName: "magnifyingglass")
-                            .font(.system(size: 13))
+                            .font(.system(size: 14))
                             .foregroundStyle(.secondary)
                         TextField(L10n.t("搜索品牌、型号、材质、手柄...", "Search brand, model, spec..."), text: $searchText)
                             .textFieldStyle(.plain)
-                            .font(.system(size: 13.5))
+                            .font(.system(size: 14.5))
                         if !searchText.isEmpty {
                             Button { searchText = "" } label: {
                                 Image(systemName: "xmark.circle.fill")
@@ -527,9 +527,9 @@ private struct ToggleChipButton: View {
             isOn.toggle()
         } label: {
             Text(title)
-                .font(.system(size: 12.5, weight: isOn ? .semibold : .medium))
-                .padding(.horizontal, 11)
-                .padding(.vertical, 6)
+                .font(.system(size: 13.5, weight: isOn ? .semibold : .medium))
+                .padding(.horizontal, 12)
+                .padding(.vertical, 6.5)
                 .background(
                     Capsule().fill(isOn ? activeColor.opacity(0.14) : ShaveTheme.subtleSurface(scheme))
                 )
@@ -551,12 +551,12 @@ private struct FilterChipLabel: View {
     var body: some View {
         HStack(spacing: 5) {
             Text(title)
-                .font(.system(size: 12.5, weight: active ? .semibold : .medium))
+                .font(.system(size: 13.5, weight: active ? .semibold : .medium))
             Image(systemName: "chevron.down")
-                .font(.system(size: 9, weight: .bold))
+                .font(.system(size: 10, weight: .bold))
         }
-        .padding(.horizontal, 11)
-        .padding(.vertical, 6)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 6.5)
         .background(Capsule().fill(active ? ShaveTheme.accentSoft : ShaveTheme.subtleSurface(scheme)))
         .foregroundStyle(active ? ShaveTheme.accent : .primary)
         .contentShape(Capsule())
@@ -632,7 +632,7 @@ private struct BrandSectionView: View {
                         BrandAvatarView(brand: group.brand, size: 34, maxWidth: 56, category: category, alignment: .leading)
 
                         Text(L10n.brandDisplay(group.brand))
-                            .font(.system(size: 17, weight: .bold))
+                            .font(.system(size: 18.5, weight: .bold))
                             .foregroundStyle(.primary)
                             .lineLimit(1)
 

@@ -6,11 +6,19 @@ struct GearIdentity: Hashable {
     let name: String
     let variant: String
 
+    var key: String {
+        "\(category.rawValue)|\(brand)|\(name)|\(variant)"
+    }
+
     init(category: GearCategory, override: GearOverride) {
         self.category = category
         brand = override.brand.lowercased()
         name = override.name.lowercased()
         variant = GearCatalogService.variantSignature(category: category, override: override)
+    }
+
+    init(item: GearItem) {
+        self.init(category: item.category, override: GearOverride.from(item: item))
     }
 }
 
@@ -39,6 +47,11 @@ struct GearCatalogSnapshot {
     var catalogNamesByCategory: [GearCategory: [String]]
     fileprivate let usageHistoryByItemID: [String: [GearUse]]
     fileprivate let usageOrdinalsByEntryID: [String: [GearIdentity: Int]]
+    fileprivate let itemsByIdentity: [GearIdentity: GearItem]
+
+    func item(for identity: GearIdentity) -> GearItem? {
+        itemsByIdentity[identity]
+    }
 
     func usageHistory(for item: GearItem) -> [GearUse] {
         usageHistoryByItemID[item.id] ?? []
@@ -79,7 +92,8 @@ struct GearCatalogSnapshot {
         pendingItems: [],
         catalogNamesByCategory: [:],
         usageHistoryByItemID: [:],
-        usageOrdinalsByEntryID: [:]
+        usageOrdinalsByEntryID: [:],
+        itemsByIdentity: [:]
     )
 }
 
@@ -278,6 +292,7 @@ enum GearCatalogService {
         var catalogNamesByCategory: [GearCategory: [String]] = [:]
         var usageHistoryByItemID: [String: [GearUse]] = [:]
         var usageOrdinalsByEntryID: [String: [GearIdentity: Int]] = [:]
+        var itemsByIdentity: [GearIdentity: GearItem] = [:]
 
         for category in GearCategory.allCases {
             let aggregates = buckets[category] ?? [:]
@@ -289,6 +304,7 @@ enum GearCatalogService {
             pendingItems.append(contentsOf: items.filter(\.isPending))
 
             for (identity, item) in finalized {
+                itemsByIdentity[identity] = item
                 guard let uses = aggregates[identity]?.uses, !uses.isEmpty else { continue }
                 usageHistoryByItemID[item.id] = uses.enumerated().map { offset, use in
                     let ordinal = uses.count - offset
@@ -304,7 +320,8 @@ enum GearCatalogService {
             pendingItems: pendingItems,
             catalogNamesByCategory: catalogNamesByCategory,
             usageHistoryByItemID: usageHistoryByItemID,
-            usageOrdinalsByEntryID: usageOrdinalsByEntryID
+            usageOrdinalsByEntryID: usageOrdinalsByEntryID,
+            itemsByIdentity: itemsByIdentity
         )
     }
 
@@ -491,7 +508,22 @@ enum GearCatalogService {
         }
     }
 
-    static func eligibleDrawItems(in all: [GearItem], category: GearCategory, matchingRazor razor: GearItem? = nil) -> [GearItem] {
+    /// 双向判断剃须刀与刀片类型是否兼容（直剃与任何刀片均不兼容）
+    static func isCompatible(razor: GearItem, blade: GearItem) -> Bool {
+        guard let rType = razor.razorType else { return true }
+        guard rType.requiresBlade else { return false }
+        if let requiredBladeType = rType.matchingBladeType, let bType = blade.bladeType {
+            return bType == requiredBladeType
+        }
+        return true
+    }
+
+    static func eligibleDrawItems(
+        in all: [GearItem],
+        category: GearCategory,
+        matchingRazor razor: GearItem? = nil,
+        matchingBlade blade: GearItem? = nil
+    ) -> [GearItem] {
         if category == .blade {
             let inStock = all.filter { $0.status == .inStock }
             guard let razor = razor, let rType = razor.razorType else { return inStock }
@@ -500,6 +532,17 @@ enum GearCatalogService {
                 return inStock.filter { $0.bladeType == requiredBladeType }
             }
             return inStock
+        } else if category == .razor {
+            let active = all.filter { $0.status == .active }
+            guard let blade = blade else { return active }
+            return active.filter { r in
+                guard let rType = r.razorType else { return true }
+                guard rType.requiresBlade else { return false }
+                if let bType = blade.bladeType, let required = rType.matchingBladeType {
+                    return required == bType
+                }
+                return true
+            }
         } else {
             return all.filter { $0.status == .active }
         }

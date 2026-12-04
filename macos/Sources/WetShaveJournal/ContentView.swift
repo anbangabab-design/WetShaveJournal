@@ -14,7 +14,7 @@ enum AppTab: String, CaseIterable, Identifiable {
         switch self {
         case .journal: return L10n.t("湿剃日记", "Journal")
         case .gear: return L10n.t("器材库", "Gear")
-        case .randomDraw: return L10n.t("随机抽签", "Randomizer")
+        case .randomDraw: return L10n.t("今日配装", "Today's Setup")
         case .stats: return L10n.t("数据统计", "Stats")
         case .settings: return L10n.t("外观与设置", "Settings")
         }
@@ -38,6 +38,7 @@ struct ContentView: View {
 
     @State private var selectedTab: AppTab = .journal
     @State private var journalEntryToReveal: String?
+    @State private var setupSeedRequest: SetupSeedRequest? = nil
     @State private var journalFilters = JournalFilters()
     @State private var collapsedBrandsByCategory: [GearCategory: Set<String>] = [:]
     @State private var columnVisibility: NavigationSplitViewVisibility = .automatic
@@ -52,26 +53,26 @@ struct ContentView: View {
                 NavigationLink(value: tab) {
                     HStack(spacing: 10) {
                         Image(systemName: tab.icon)
-                            .font(.system(size: 14.5, weight: .medium))
+                            .font(.system(size: 15.5, weight: .medium))
                             .foregroundStyle(selectedTab == tab ? ShaveTheme.accent : .secondary)
-                            .frame(width: 22)
+                            .frame(width: 24)
                         Text(tab.displayName)
-                            .font(.system(size: 14.5, weight: selectedTab == tab ? .semibold : .regular))
+                            .font(.system(size: 15.5, weight: selectedTab == tab ? .semibold : .regular))
                         Spacer()
                         if tab == .journal {
                             Text("\(store.database.entries.count)")
-                                .font(.system(size: 12, weight: .medium, design: .monospaced))
+                                .font(.system(size: 13, weight: .medium, design: .monospaced))
                                 .foregroundStyle(.secondary)
                         } else if tab == .gear && !store.database.pending.isEmpty {
                             Text("\(store.database.pending.count)")
-                                .font(.system(size: 11.5, weight: .bold, design: .monospaced))
-                                .padding(.horizontal, 6.5)
-                                .padding(.vertical, 2)
+                                .font(.system(size: 12.5, weight: .bold, design: .monospaced))
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 2.5)
                                 .background(Capsule().fill(ShaveTheme.amber.opacity(0.18)))
                                 .foregroundStyle(ShaveTheme.amber)
                         }
                     }
-                    .padding(.vertical, 5)
+                    .padding(.vertical, 6)
                 }
             }
             .listStyle(.sidebar)
@@ -160,12 +161,18 @@ struct ContentView: View {
                                 }
                             )
                         case .randomDraw:
-                            RandomDrawView(onRecordSOTD: { draft in
-                                newEntryDraft = draft
-                                showNewEntrySheet = true
-                            })
+                            RandomDrawView(
+                                seedRequest: $setupSeedRequest,
+                                onRecordSOTD: { draft in
+                                    newEntryDraft = draft
+                                    showNewEntrySheet = true
+                                }
+                            )
                         case .stats:
-                            StatsView()
+                            StatsView(onSeedSetup: { req in
+                                setupSeedRequest = req
+                                selectedTab = .randomDraw
+                            })
                         case .settings:
                             SettingsView()
                         }
@@ -184,7 +191,7 @@ struct ContentView: View {
                                 .foregroundStyle(store.isReadOnlyProtected ? ShaveTheme.crimson : ShaveTheme.forest)
                         }
                         Text(toast.message)
-                            .font(.system(size: 13.5, weight: .medium))
+                            .font(.system(size: 14.5, weight: .medium))
                         Button {
                             store.dismissToast()
                         } label: {
@@ -258,6 +265,13 @@ struct ContentView: View {
             }
         )
         .task {
+            if let notice = updateService.handleStartupConfirmationIfNeeded() {
+                if notice.isError {
+                    updateService.menuAlertMessage = notice.message
+                } else {
+                    store.showToast(notice.message, isLoading: false)
+                }
+            }
             await store.performStartupCloudSyncIfConfigured()
             await updateService.performSilentLaunchCheckIfEnabled()
         }
