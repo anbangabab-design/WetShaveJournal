@@ -9,15 +9,51 @@ struct GearCardView: View {
     @EnvironmentObject private var store: JournalStore
     @Environment(\.colorScheme) private var scheme
     @State private var showsUsageHistory = false
+    @State private var loadedCoverHash: String = ""
+    @State private var loadedCoverState: CoverLoadState = .idle
 
     let item: GearItem
     let onEdit: () -> Void
     let onOpenJournalEntry: (String) -> Void
 
+    private static let cardThumbnailPixels = 384
+
+    private enum CoverLoadState {
+        case idle
+        case ready(CGImage)
+        case pendingSync
+    }
+
     private struct CompactPill: Identifiable {
         let id: String
         let text: String
         let tint: Color?
+    }
+
+    private var coverHash: String? {
+        store.gearCoverPhotoHash(for: item)
+    }
+
+    private var readyCoverImage: CGImage? {
+        guard let hash = coverHash else { return nil }
+        if let hit = store.photoStorage.cachedThumbnail(hash: hash, pixels: Self.cardThumbnailPixels) {
+            return hit
+        }
+        if loadedCoverHash == hash, case .ready(let img) = loadedCoverState {
+            return img
+        }
+        return nil
+    }
+
+    private var isCoverPendingSync: Bool {
+        guard let hash = coverHash else { return false }
+        if store.photoStorage.cachedThumbnail(hash: hash, pixels: Self.cardThumbnailPixels) != nil {
+            return false
+        }
+        if loadedCoverHash == hash, case .pendingSync = loadedCoverState {
+            return true
+        }
+        return false
     }
 
     private var hybridHandle: String? {
@@ -45,6 +81,9 @@ struct GearCardView: View {
 
     private var bottomPills: [CompactPill] {
         var result: [CompactPill] = []
+        if isCoverPendingSync {
+            result.append(CompactPill(id: "photo-pending", text: L10n.t("照片待同步", "Photo Pending"), tint: ShaveTheme.amber))
+        }
         if item.status == .wishlist {
             result.append(CompactPill(id: "wishlist", text: item.status.displayName, tint: ShaveTheme.slate))
         }
@@ -89,6 +128,9 @@ struct GearCardView: View {
         if item.isPending {
             metaParts.append(L10n.t("待确认", "Pending"))
         }
+        if isCoverPendingSync {
+            metaParts.append(L10n.t("实拍照片待同步", "Photo pending sync"))
+        }
         metaParts.append(L10n.t("使用 \(item.count) 次", "\(item.count) uses"))
         if !item.lastUsedDate.isEmpty {
             metaParts.append(L10n.t("最近 \(item.lastUsedDate)", "Last \(item.lastUsedDate)"))
@@ -106,6 +148,21 @@ struct GearCardView: View {
             .padding(.horizontal, 7)
             .padding(.vertical, 3)
             .background(Capsule().fill(item.count > 0 ? ShaveTheme.accentSoft : ShaveTheme.subtleSurface(scheme)))
+    }
+
+    private var photoUseCountBadge: some View {
+        Text(L10n.t("\(item.count) 次", "\(item.count)"))
+            .font(.system(size: 11.5, weight: .semibold, design: .rounded))
+            .foregroundStyle(Color.white.opacity(item.count > 0 ? 0.96 : 0.78))
+            .lineLimit(1)
+            .fixedSize()
+            .padding(.horizontal, 7)
+            .padding(.vertical, 3)
+            .background(
+                Capsule()
+                    .fill(Color.black.opacity(0.42))
+                    .overlay(Capsule().stroke(Color.white.opacity(0.24), lineWidth: 0.6))
+            )
     }
 
     private var usageHistoryPopover: some View {
@@ -128,11 +185,16 @@ struct GearCardView: View {
     }
 
     var body: some View {
+        let heroImage = readyCoverImage
         Color.clear
             .aspectRatio(1, contentMode: .fit)
             .overlay {
                 Button(action: onEdit) {
-                    cardContents
+                    if let heroImage {
+                        photoCardContents(image: heroImage)
+                    } else {
+                        cardContents
+                    }
                 }
                 .buttonStyle(.plain)
                 .help(fullHoverSummary)
@@ -150,13 +212,17 @@ struct GearCardView: View {
                     .allowsHitTesting(false)
             )
             .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-            .overlay(alignment: .topTrailing) {
+            .overlay(alignment: heroImage != nil ? .bottomTrailing : .topTrailing) {
                 Group {
                     if item.count > 0 {
                         Button {
                             showsUsageHistory.toggle()
                         } label: {
-                            useCountBadge
+                            if heroImage != nil {
+                                photoUseCountBadge
+                            } else {
+                                useCountBadge
+                            }
                         }
                         .buttonStyle(.plain)
                         .help(L10n.t("查看使用历史", "View Usage History"))
@@ -165,12 +231,176 @@ struct GearCardView: View {
                             usageHistoryPopover
                         }
                     } else {
-                        useCountBadge
-                            .allowsHitTesting(false)
+                        Group {
+                            if heroImage != nil {
+                                photoUseCountBadge
+                            } else {
+                                useCountBadge
+                            }
+                        }
+                        .allowsHitTesting(false)
                     }
                 }
-                .padding([.top, .trailing], 12)
+                .padding(heroImage != nil ? EdgeInsets(top: 0, leading: 0, bottom: 9, trailing: 10) : EdgeInsets(top: 12, leading: 0, bottom: 0, trailing: 12))
             }
+            .task(id: "\(coverHash ?? "")|\(store.photoReloadToken)") {
+                await loadCoverThumbnailIfNeeded()
+            }
+    }
+
+    private func loadCoverThumbnailIfNeeded() async {
+        guard let hash = coverHash else {
+            loadedCoverHash = ""
+            loadedCoverState = .idle
+            return
+        }
+        if let hit = store.photoStorage.cachedThumbnail(hash: hash, pixels: Self.cardThumbnailPixels) {
+            loadedCoverHash = hash
+            loadedCoverState = .ready(hit)
+            return
+        }
+        loadedCoverHash = hash
+        loadedCoverState = .idle
+        do {
+            let img = try await store.photoStorage.thumbnail(hash: hash, pixels: Self.cardThumbnailPixels)
+            guard !Task.isCancelled else { return }
+            loadedCoverHash = hash
+            loadedCoverState = .ready(img)
+        } catch {
+            guard !Task.isCancelled else { return }
+            loadedCoverHash = hash
+            loadedCoverState = .pendingSync
+        }
+    }
+
+    private func photoCardContents(image: CGImage) -> some View {
+        let isMutedStatus = (item.status == .sold || item.status == .outOfStock)
+        return ZStack {
+            // 严格锁定 1:1 铺满裁剪，绝不撑破网格比例
+            Color.clear
+                .overlay {
+                    Image(decorative: image, scale: 1.0)
+                        .resizable()
+                        .interpolation(.high)
+                        .scaledToFill()
+                }
+                .clipped()
+                .saturation(isMutedStatus ? 0.55 : 1.0)
+
+            if isMutedStatus {
+                Color.black.opacity(0.22)
+            }
+
+            // 底部轻渐变 + 轻毛玻璃衬底，确保型号与使用次数在任意底图上清晰可读
+            VStack(spacing: 0) {
+                Spacer(minLength: 0)
+                Rectangle()
+                    .fill(.ultraThinMaterial)
+                    .frame(height: 62)
+                    .mask(
+                        LinearGradient(
+                            stops: [
+                                .init(color: .clear, location: 0.0),
+                                .init(color: .black.opacity(0.82), location: 0.42),
+                                .init(color: .black, location: 1.0)
+                            ],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        )
+                    )
+            }
+
+            LinearGradient(
+                stops: [
+                    .init(color: Color.black.opacity(0.16), location: 0.0),
+                    .init(color: Color.clear, location: 0.28),
+                    .init(color: Color.black.opacity(0.12), location: 0.52),
+                    .init(color: Color.black.opacity(0.76), location: 1.0)
+                ],
+                startPoint: .top,
+                endPoint: .bottom
+            )
+
+            VStack(alignment: .leading, spacing: 0) {
+                // 顶部：左上克制品牌角标 + 右上轻状态提示
+                HStack(alignment: .top, spacing: 6) {
+                    BrandAvatarView(
+                        brand: item.brand,
+                        size: 18,
+                        maxWidth: 38,
+                        category: item.category,
+                        alignment: .center
+                    )
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 3.5)
+                    .background(
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .fill(.regularMaterial)
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .stroke(Color.white.opacity(0.22), lineWidth: 0.6)
+                    )
+                    .shadow(color: .black.opacity(0.18), radius: 3, y: 1)
+
+                    Spacer(minLength: 4)
+
+                    if item.isPending || !item.status.isDefaultNormal {
+                        HStack(spacing: 4) {
+                            if item.isPending {
+                                Circle()
+                                    .fill(ShaveTheme.amber)
+                                    .frame(width: 6.5, height: 6.5)
+                            }
+                            if !item.status.isDefaultNormal {
+                                Circle()
+                                    .fill(ShaveTheme.statusColor(for: item.status))
+                                    .frame(width: 6.5, height: 6.5)
+                                Text(item.status.displayName)
+                                    .font(.system(size: 10, weight: .semibold))
+                                    .foregroundStyle(.white)
+                                    .lineLimit(1)
+                            }
+                        }
+                        .padding(.horizontal, 6.5)
+                        .padding(.vertical, 3)
+                        .background(Capsule().fill(Color.black.opacity(0.48)))
+                    }
+                }
+                .padding(.top, 9)
+                .padding(.horizontal, 9)
+
+                Spacer(minLength: 0)
+
+                // 底部：型号主标题 + 为右下角可点击使用次数角标预留空间
+                HStack(alignment: .bottom, spacing: 6) {
+                    VStack(alignment: .leading, spacing: 1.5) {
+                        if let hb = hybridHandle {
+                            Text(L10n.handleTag(hb))
+                                .font(.system(size: 10.5, weight: .medium))
+                                .foregroundStyle(Color.white.opacity(0.82))
+                                .lineLimit(1)
+                        }
+                        Text(item.model)
+                            .font(.system(size: 13.5, weight: .bold))
+                            .foregroundStyle(.white)
+                            .lineLimit(2)
+                            .truncationMode(.tail)
+                            .multilineTextAlignment(.leading)
+                            .shadow(color: .black.opacity(0.45), radius: 2, y: 1)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+
+                    photoUseCountBadge
+                        .hidden()
+                        .accessibilityHidden(true)
+                }
+                .padding(.horizontal, 10)
+                .padding(.bottom, 9)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .contentShape(Rectangle())
     }
 
     private var cardContents: some View {

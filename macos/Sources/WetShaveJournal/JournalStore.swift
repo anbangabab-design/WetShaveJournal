@@ -1,6 +1,11 @@
 import Foundation
 import SwiftUI
 
+enum PhotoAvailability: Equatable, Sendable {
+    case ready
+    case pendingSync
+}
+
 /// 应用主状态协调器（R01）：
 /// - 负责 SwiftUI 可观察状态、统一事务提交、版本号驱动缓存失效（R02 / R04）
 /// - 持久化、备忘录同步、器材聚合、器材变更规划与统计计算已全部下沉至可独立测试的服务模块
@@ -77,6 +82,8 @@ final class JournalStore: ObservableObject {
     private var cachedStatisticsSnapshot: StatisticsSnapshot? = nil
 
     let repository: JournalRepository
+    let photoStorage: PhotoStorageService
+    @Published private(set) var photoReloadToken: UInt64 = 0
     var dataDirectoryURL: URL { repository.dataDirectoryURL }
     var journalFileURL: URL { repository.journalFileURL }
     var backupsDirectoryURL: URL { repository.backupsDirectoryURL }
@@ -85,9 +92,11 @@ final class JournalStore: ObservableObject {
 
     init(
         dataDirectoryURL: URL = JournalRepository.defaultAppSupportDirectory(),
+        photoCacheDirectoryURL: URL? = nil,
         loadUserPreferences: Bool = true
     ) {
         self.repository = JournalRepository(dataDirectoryURL: dataDirectoryURL)
+        self.photoStorage = PhotoStorageService(dataDirectory: dataDirectoryURL, cacheDirectory: photoCacheDirectoryURL)
         self.persistPreferences = loadUserPreferences
 
         var migrationWarning: String? = nil
@@ -271,11 +280,35 @@ final class JournalStore: ObservableObject {
 
     // MARK: - 日记增删改（含 S05 删除墓碑保护与云盘双端删除墓碑）
 
+    private func persistStagedPhotos(_ stagedPhotos: [(hash: String, data: Data)]) throws -> Bool {
+        guard !isReadOnlyProtected else {
+            throw JournalPersistenceError.readOnlyProtected
+        }
+        var wroteAny = false
+        for item in stagedPhotos {
+            if !photoStorage.verifyPhoto(hash: item.hash) {
+                try photoStorage.storeVerified(item.data, hash: item.hash)
+                wroteAny = true
+            }
+        }
+        return wroteAny
+    }
+
     @discardableResult
     func upsertEntry(
         _ entry: JournalEntry,
-        selectedGearBindings: [(category: GearCategory, insertedText: String, item: GearItem)] = []
+        selectedGearBindings: [(category: GearCategory, insertedText: String, item: GearItem)] = [],
+        photoPatch: PhotoAttachmentPatch? = nil,
+        stagedPhotos: [(hash: String, data: Data)] = []
     ) -> Result<Void, Error> {
+        let wrotePhotos: Bool
+        do {
+            wrotePhotos = try persistStagedPhotos(stagedPhotos)
+        } catch {
+            showToast(error.localizedDescription, isLoading: false)
+            return .failure(error)
+        }
+
         var candidate = database
         var updated = entry
         updated.locallyModified = true
@@ -318,8 +351,18 @@ final class JournalStore: ObservableObject {
         }
         candidate.entries.sort(by: JournalEntry.timelineOrder)
 
+        if let patch = photoPatch, !patch.isEmpty {
+            var attachments = candidate.photoAttachments ?? PhotoAttachments()
+            if attachments.applyEntryPatch(patch, to: updated.id) {
+                candidate.photoAttachments = attachments
+            }
+        }
+
         do {
             try commit(candidate, createBackup: false)
+            if wrotePhotos {
+                photoReloadToken &+= 1
+            }
             return .success(())
         } catch {
             showToast(error.localizedDescription, isLoading: false)
@@ -489,15 +532,288 @@ final class JournalStore: ObservableObject {
     }
 
     @discardableResult
-    func updateGearItem(rawKeys: [String], category: GearCategory, newOverride: GearOverride, clearPending: Bool = true) -> Result<Void, Error> {
-        let plan = GearMutationService.planUpdateGearItem(
+    func updateGearItem(
+        rawKeys: [String],
+        category: GearCategory,
+        newOverride: GearOverride,
+        clearPending: Bool = true,
+        photoPatch: PhotoAttachmentPatch? = nil,
+        stagedPhotos: [(hash: String, data: Data)] = []
+    ) -> Result<Void, Error> {
+        let wrotePhotos: Bool
+        do {
+            wrotePhotos = try persistStagedPhotos(stagedPhotos)
+        } catch {
+            showToast(error.localizedDescription, isLoading: false)
+            return .failure(error)
+        }
+
+        var plan = GearMutationService.planUpdateGearItem(
             rawKeys: rawKeys,
             category: category,
             newOverride: newOverride,
             clearPending: clearPending,
             in: database
         )
-        return executePlan(plan)
+
+        if let patch = photoPatch, !patch.isEmpty {
+            let normalizedOverride = GearSanitizer.sanitizeOverride(newOverride, category: category)
+            let newNormKey = "\(category.rawValue)|\(GearKnowledgeBase.normalizeKey(normalizedOverride.name))"
+            let canonicalDisplayKey = "\(category.rawValue)|\(GearKnowledgeBase.normalizeKey(normalizedOverride.canonicalDisplayName))"
+            var effectiveKeys = Set(rawKeys)
+            effectiveKeys.insert(newNormKey)
+            if plan.database.overrides[canonicalDisplayKey]?.fingerprint == normalizedOverride.fingerprint {
+                effectiveKeys.insert(canonicalDisplayKey)
+            }
+            var attachments = plan.database.photoAttachments ?? PhotoAttachments()
+            if attachments.groupIDs(category: category, keys: Array(effectiveKeys)).count > 1 {
+                attachments.reconcile(in: plan.database)
+            }
+            if attachments.applyGearPatch(patch, category: category, keys: Array(effectiveKeys)) {
+                plan.database.photoAttachments = attachments
+                plan.didMutate = true
+            }
+        }
+
+        let result = executePlan(plan)
+        if case .success = result, wrotePhotos {
+            photoReloadToken &+= 1
+        }
+        return result
+    }
+
+    // MARK: - 照片附件查询与管理（日记 / 器材实拍）
+
+    func photoAvailability(hash: String) -> PhotoAvailability {
+        photoStorage.verifyPhoto(hash: hash) ? .ready : .pendingSync
+    }
+
+    func isLocalPhotoPresent(hash: String) -> Bool {
+        photoStorage.localPhotoExists(hash: hash)
+    }
+
+    func retryPhotoSync() async {
+        if hasCloudSyncDirectory {
+            _ = await syncWithCloudDirectory(manual: true)
+        } else {
+            photoReloadToken &+= 1
+            showToast(
+                L10n.t("未配置云盘同步目录，已重新检查本地照片", "Cloud sync folder not configured; rechecked local photos"),
+                isLoading: false
+            )
+        }
+    }
+
+    func entryPhotoSet(for entryID: String) -> PhotoSet {
+        database.photoAttachments?.entryPhotoSet(for: entryID) ?? PhotoSet()
+    }
+
+    func entryPhotoHashes(for entryID: String) -> [String] {
+        entryPhotoSet(for: entryID).orderedActiveHashes
+    }
+
+    func entryCoverPhotoHash(for entryID: String) -> String? {
+        entryPhotoSet(for: entryID).effectiveCover
+    }
+
+    func gearPhotoSet(for item: GearItem) -> PhotoSet {
+        let keys = item.rawKeys.isEmpty ? [item.canonicalKey] : item.rawKeys
+        return database.photoAttachments?.gearPhotoSet(category: item.category, keys: keys) ?? PhotoSet()
+    }
+
+    func gearPhotoHashes(for item: GearItem) -> [String] {
+        gearPhotoSet(for: item).orderedActiveHashes
+    }
+
+    func gearCoverPhotoHash(for item: GearItem) -> String? {
+        gearPhotoSet(for: item).effectiveCover
+    }
+
+    @discardableResult
+    func attachPhotos(urls: [URL], toEntry entryID: String) -> Result<[String], Error> {
+        guard !isReadOnlyProtected else {
+            let err = JournalPersistenceError.readOnlyProtected
+            showToast(err.localizedDescription, isLoading: false)
+            return .failure(err)
+        }
+        var importedHashes: [String] = []
+        do {
+            for url in urls {
+                let hash = try photoStorage.importPhoto(from: url)
+                if !importedHashes.contains(hash) {
+                    importedHashes.append(hash)
+                }
+            }
+        } catch {
+            showToast(error.localizedDescription, isLoading: false)
+            return .failure(error)
+        }
+        switch attachPhotoHashes(importedHashes, toEntry: entryID) {
+        case .success:
+            photoReloadToken &+= 1
+            return .success(importedHashes)
+        case .failure(let error):
+            return .failure(error)
+        }
+    }
+
+    @discardableResult
+    func attachPhoto(data: Data, toEntry entryID: String) -> Result<String, Error> {
+        guard !isReadOnlyProtected else {
+            let err = JournalPersistenceError.readOnlyProtected
+            showToast(err.localizedDescription, isLoading: false)
+            return .failure(err)
+        }
+        let hash: String
+        do {
+            hash = try photoStorage.importPhoto(data: data)
+        } catch {
+            showToast(error.localizedDescription, isLoading: false)
+            return .failure(error)
+        }
+        switch attachPhotoHashes([hash], toEntry: entryID) {
+        case .success:
+            photoReloadToken &+= 1
+            return .success(hash)
+        case .failure(let error):
+            return .failure(error)
+        }
+    }
+
+    @discardableResult
+    func attachPhotoHashes(_ hashes: [String], toEntry entryID: String, coverHash: String? = nil) -> Result<Void, Error> {
+        let patch = PhotoAttachmentPatch(addedHashes: hashes, coverHash: coverHash)
+        return applyEntryPhotoPatch(patch, toEntry: entryID)
+    }
+
+    @discardableResult
+    func setEntryPhotoCover(_ hash: String, forEntry entryID: String) -> Result<Void, Error> {
+        applyEntryPhotoPatch(PhotoAttachmentPatch(coverHash: hash), toEntry: entryID)
+    }
+
+    @discardableResult
+    func removeEntryPhoto(_ hash: String, fromEntry entryID: String) -> Result<Void, Error> {
+        applyEntryPhotoPatch(PhotoAttachmentPatch(removedHashes: [hash]), toEntry: entryID)
+    }
+
+    @discardableResult
+    func applyEntryPhotoPatch(_ patch: PhotoAttachmentPatch, toEntry entryID: String) -> Result<Void, Error> {
+        guard !patch.isEmpty else { return .success(()) }
+        var candidate = database
+        var attachments = candidate.photoAttachments ?? PhotoAttachments()
+        guard attachments.applyEntryPatch(patch, to: entryID) else {
+            return .success(())
+        }
+        candidate.photoAttachments = attachments
+        do {
+            try commit(candidate, createBackup: false)
+            return .success(())
+        } catch {
+            showToast(error.localizedDescription, isLoading: false)
+            return .failure(error)
+        }
+    }
+
+    @discardableResult
+    func attachPhotos(urls: [URL], toGear item: GearItem) -> Result<[String], Error> {
+        guard !isReadOnlyProtected else {
+            let err = JournalPersistenceError.readOnlyProtected
+            showToast(err.localizedDescription, isLoading: false)
+            return .failure(err)
+        }
+        var importedHashes: [String] = []
+        do {
+            for url in urls {
+                let hash = try photoStorage.importPhoto(from: url)
+                if !importedHashes.contains(hash) {
+                    importedHashes.append(hash)
+                }
+            }
+        } catch {
+            showToast(error.localizedDescription, isLoading: false)
+            return .failure(error)
+        }
+        switch attachPhotoHashes(importedHashes, toGear: item) {
+        case .success:
+            photoReloadToken &+= 1
+            return .success(importedHashes)
+        case .failure(let error):
+            return .failure(error)
+        }
+    }
+
+    @discardableResult
+    func attachPhoto(data: Data, toGear item: GearItem) -> Result<String, Error> {
+        guard !isReadOnlyProtected else {
+            let err = JournalPersistenceError.readOnlyProtected
+            showToast(err.localizedDescription, isLoading: false)
+            return .failure(err)
+        }
+        let hash: String
+        do {
+            hash = try photoStorage.importPhoto(data: data)
+        } catch {
+            showToast(error.localizedDescription, isLoading: false)
+            return .failure(error)
+        }
+        switch attachPhotoHashes([hash], toGear: item) {
+        case .success:
+            photoReloadToken &+= 1
+            return .success(hash)
+        case .failure(let error):
+            return .failure(error)
+        }
+    }
+
+    @discardableResult
+    func attachPhotoHashes(_ hashes: [String], toGear item: GearItem, coverHash: String? = nil) -> Result<Void, Error> {
+        applyGearPhotoPatch(PhotoAttachmentPatch(addedHashes: hashes, coverHash: coverHash), toGear: item)
+    }
+
+    @discardableResult
+    func setGearPhotoCover(_ hash: String, forGear item: GearItem) -> Result<Void, Error> {
+        applyGearPhotoPatch(PhotoAttachmentPatch(coverHash: hash), toGear: item)
+    }
+
+    @discardableResult
+    func removeGearPhoto(_ hash: String, fromGear item: GearItem) -> Result<Void, Error> {
+        applyGearPhotoPatch(PhotoAttachmentPatch(removedHashes: [hash]), toGear: item)
+    }
+
+    @discardableResult
+    func applyGearPhotoPatch(
+        _ patch: PhotoAttachmentPatch,
+        toGear item: GearItem,
+        stagedPhotos: [(hash: String, data: Data)] = []
+    ) -> Result<Void, Error> {
+        guard !patch.isEmpty else { return .success(()) }
+        let wrotePhotos: Bool
+        do {
+            wrotePhotos = try persistStagedPhotos(stagedPhotos)
+        } catch {
+            showToast(error.localizedDescription, isLoading: false)
+            return .failure(error)
+        }
+        let keys = item.rawKeys.isEmpty ? [item.canonicalKey] : item.rawKeys
+        var candidate = database
+        var attachments = candidate.photoAttachments ?? PhotoAttachments()
+        if attachments.groupIDs(category: item.category, keys: keys).count > 1 {
+            attachments.reconcile(in: candidate)
+        }
+        guard attachments.applyGearPatch(patch, category: item.category, keys: keys) else {
+            return .success(())
+        }
+        candidate.photoAttachments = attachments
+        do {
+            try commit(candidate, createBackup: false)
+            if wrotePhotos {
+                photoReloadToken &+= 1
+            }
+            return .success(())
+        } catch {
+            showToast(error.localizedDescription, isLoading: false)
+            return .failure(error)
+        }
     }
 
     @discardableResult
@@ -938,6 +1254,9 @@ final class JournalStore: ObservableObject {
         if result.localDidChange {
             // 重新从本地磁盘加载合并后的 journal.json，不触发二次防抖同步
             load()
+        }
+        if result.status == .synced || result.status == .partial || result.localDidChange {
+            photoReloadToken &+= 1
         }
         if result.logosPulled > 0 {
             BrandLogoCache.shared.reloadCustomLogos()

@@ -643,6 +643,7 @@ private struct EntryDetailPane: View {
     let onSelectHistoryEntry: (String) -> Void
 
     @State private var setupGridWidth: CGFloat = 600
+    @State private var lightboxPresentation: PhotoLightboxPresentation? = nil
 
     private struct SetupTileEntry: Identifiable {
         let id: String
@@ -700,8 +701,78 @@ private struct EntryDetailPane: View {
         }
     }
 
+    @ViewBuilder
+    private func entryPhotoStripSection(photoSet: PhotoSet) -> some View {
+        let orderedHashes = photoSet.orderedActiveHashes
+        let coverHash = photoSet.effectiveCover
+        if !orderedHashes.isEmpty {
+            SectionCard {
+                VStack(alignment: .leading, spacing: 12) {
+                    HStack(spacing: 8) {
+                        Text(L10n.t("SOTD 照片", "Photos"))
+                            .font(.system(size: 16.5, weight: .semibold))
+                        TagPill(text: "\(orderedHashes.count)", neutral: true)
+                            .fixedSize()
+                        Spacer(minLength: 8)
+                        Text(L10n.t("点击缩略图查看大图", "Click to view full size"))
+                            .font(.system(size: 12))
+                            .foregroundStyle(.tertiary)
+                    }
+
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        LazyHStack(spacing: 10) {
+                            ForEach(Array(orderedHashes.enumerated()), id: \.element) { idx, hash in
+                                let isCover = (hash == coverHash)
+                                StoredPhotoThumbnailLoader(hash: hash, pixels: 260) { state in
+                                    switch state {
+                                    case .loading:
+                                        ZStack {
+                                            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                                .fill(ShaveTheme.subtleSurface(scheme))
+                                            ProgressView()
+                                                .controlSize(.small)
+                                        }
+                                        .frame(width: 104, height: 104)
+
+                                    case .ready(let cgImage):
+                                        Button {
+                                            let items = orderedHashes.map {
+                                                LightboxPhotoItem(
+                                                    id: $0,
+                                                    source: .stored(hash: $0),
+                                                    isCover: $0 == coverHash
+                                                )
+                                            }
+                                            lightboxPresentation = PhotoLightboxPresentation(
+                                                items: items,
+                                                initialIndex: idx,
+                                                title: "SOTD · \(entry.date)"
+                                            )
+                                        } label: {
+                                            EntryDetailPhotoThumb(
+                                                image: cgImage,
+                                                isCover: isCover
+                                            )
+                                        }
+                                        .buttonStyle(.plain)
+                                        .help(L10n.t("点击打开灯箱查看大图", "Open in Lightbox"))
+
+                                    case .pendingSync:
+                                        PendingSyncPhotoTile(width: 128, height: 104)
+                                    }
+                                }
+                            }
+                        }
+                        .padding(.vertical, 2)
+                    }
+                }
+            }
+        }
+    }
+
     var body: some View {
         let proc = store.parsedProcess(for: entry)
+        let photoSet = store.entryPhotoSet(for: entry.id)
         let setupTiles = buildPairedSetupTiles()
         let setupColumnCount = setupGridWidth >= 480 ? 2 : 1
         let setupColumns = Array(repeating: GridItem(.flexible(), spacing: 12), count: setupColumnCount)
@@ -752,6 +823,9 @@ private struct EntryDetailPane: View {
                     }
                 }
 
+                // 紧凑横向 SOTD 照片缩略图条（主图首位，仅存在活跃照片时展示）
+                entryPhotoStripSection(photoSet: photoSet)
+
                 // 器材组合双列配对网格（窄窗自动回退单列）
                 SectionCard {
                     VStack(alignment: .leading, spacing: 16) {
@@ -793,6 +867,51 @@ private struct EntryDetailPane: View {
             }
             .padding(22)
         }
+        .sheet(item: $lightboxPresentation) { presentation in
+            PhotoLightboxView(presentation: presentation)
+                .environmentObject(store)
+        }
+    }
+}
+
+private struct EntryDetailPhotoThumb: View {
+    @Environment(\.colorScheme) private var scheme
+    let image: CGImage
+    let isCover: Bool
+    @State private var isHovered: Bool = false
+
+    var body: some View {
+        Color.clear
+            .frame(width: 104, height: 104)
+            .overlay {
+                Image(decorative: image, scale: 1.0)
+                    .resizable()
+                    .interpolation(.high)
+                    .scaledToFill()
+            }
+            .clipped()
+            .overlay(alignment: .topLeading) {
+                if isCover {
+                    HStack(spacing: 3) {
+                        Image(systemName: "star.fill")
+                            .font(.system(size: 8.5))
+                        Text(L10n.t("主图", "Cover"))
+                            .font(.system(size: 10, weight: .semibold))
+                    }
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2.5)
+                    .background(Capsule().fill(Color.black.opacity(0.62)))
+                    .padding(6)
+                }
+            }
+            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .stroke(isHovered ? ShaveTheme.accent : ShaveTheme.cardBorder(scheme), lineWidth: isHovered ? 1.6 : 1)
+            )
+            .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .onHover { isHovered = $0 }
     }
 }
 

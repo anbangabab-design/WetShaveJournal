@@ -37,6 +37,16 @@ struct PhotoSet: Codable, Hashable {
         if let hash = cover?.hash, items[hash]?.state == .active { return hash }
         return activeHashes.first
     }
+    var orderedActiveHashes: [String] {
+        let active = activeHashes
+        guard let coverHash = effectiveCover, let idx = active.firstIndex(of: coverHash) else {
+            return active
+        }
+        var ordered = active
+        ordered.remove(at: idx)
+        ordered.insert(coverHash, at: 0)
+        return ordered
+    }
 
     func merged(with other: Self) -> Self {
         var result = self
@@ -70,6 +80,16 @@ struct PhotoGroupChange: Codable, Hashable {
     var id: String
     var before: GearPhotoGroup
     var after: GearPhotoGroup
+}
+
+struct PhotoAttachmentPatch: Equatable {
+    var addedHashes: [String] = []
+    var removedHashes: [String] = []
+    var coverHash: String? = nil
+
+    var isEmpty: Bool {
+        addedHashes.isEmpty && removedHashes.isEmpty && coverHash == nil
+    }
 }
 
 struct PhotoAttachments: Codable, Hashable {
@@ -137,8 +157,114 @@ struct PhotoAttachments: Codable, Hashable {
             gearGroups[id] = GearPhotoGroup(photos: PhotoSet(), binding: PhotoBinding(
                 category: item.category, rawKeys: Set(item.rawKeys).sorted(), rev: rev))
         }
+        let hadCover = gearGroups[id]?.photos.effectiveCover != nil
         gearGroups[id]?.photos.items[hash] = PhotoItemRecord(state: .active, rev: rev)
+        if !hadCover {
+            gearGroups[id]?.photos.cover = PhotoCoverRecord(hash: hash, rev: rev)
+        }
         return id
+    }
+
+    func entryPhotoSet(for entryID: String) -> PhotoSet {
+        entries[entryID] ?? PhotoSet()
+    }
+
+    func gearPhotoSet(category: GearCategory, keys: [String]) -> PhotoSet {
+        let ids = groupIDs(category: category, keys: keys)
+        guard !ids.isEmpty else { return PhotoSet() }
+        if ids.count == 1 {
+            return gearGroups[ids[0]]?.photos ?? PhotoSet()
+        }
+        var combined = PhotoSet()
+        for id in ids {
+            if let set = gearGroups[id]?.photos {
+                combined = combined.merged(with: set)
+            }
+        }
+        return combined
+    }
+
+    @discardableResult
+    mutating func applyEntryPatch(_ patch: PhotoAttachmentPatch, to entryID: String) -> Bool {
+        guard !patch.isEmpty else { return false }
+        var set = entries[entryID] ?? PhotoSet()
+        let before = set
+        let rev = nextRevision()
+
+        for hash in patch.addedHashes where set.items[hash]?.state != .active {
+            let hadActiveCover = set.effectiveCover != nil
+            set.items[hash] = PhotoItemRecord(state: .active, rev: rev)
+            if !hadActiveCover && patch.coverHash == nil {
+                set.cover = PhotoCoverRecord(hash: hash, rev: rev)
+            }
+        }
+        for hash in patch.removedHashes where set.items[hash]?.state == .active {
+            set.items[hash] = PhotoItemRecord(state: .removed, rev: rev)
+        }
+        if let requestedCover = patch.coverHash,
+           set.items[requestedCover]?.state == .active,
+           set.cover?.hash != requestedCover {
+            set.cover = PhotoCoverRecord(hash: requestedCover, rev: rev)
+        } else if let currentCover = set.cover?.hash, set.items[currentCover]?.state != .active {
+            set.cover = PhotoCoverRecord(hash: set.activeHashes.first, rev: rev)
+        }
+
+        guard set != before else { return false }
+        entries[entryID] = set
+        return true
+    }
+
+    @discardableResult
+    mutating func applyGearPatch(
+        _ patch: PhotoAttachmentPatch,
+        category: GearCategory,
+        keys: [String],
+        newGroupID: String = UUID().uuidString
+    ) -> Bool {
+        let cleanKeys = Set(keys).sorted()
+        guard !patch.isEmpty, !cleanKeys.isEmpty else { return false }
+        let ids = groupIDs(category: category, keys: cleanKeys)
+        guard ids.count <= 1 else { return false }
+        if ids.isEmpty && patch.addedHashes.isEmpty {
+            return false
+        }
+
+        let rev = nextRevision()
+        let id = ids.first ?? newGroupID
+        let existed = gearGroups[id] != nil
+        var group = gearGroups[id] ?? GearPhotoGroup(
+            photos: PhotoSet(),
+            binding: PhotoBinding(category: category, rawKeys: cleanKeys, rev: rev)
+        )
+        let before = group
+
+        let mergedKeys = Set(group.binding.rawKeys + cleanKeys).sorted()
+        if existed && mergedKeys != group.binding.rawKeys.sorted() {
+            group.binding.rawKeys = mergedKeys
+            group.binding.rev = rev
+        }
+
+        for hash in patch.addedHashes where group.photos.items[hash]?.state != .active {
+            let hadActiveCover = group.photos.effectiveCover != nil
+            group.photos.items[hash] = PhotoItemRecord(state: .active, rev: rev)
+            if !hadActiveCover && patch.coverHash == nil {
+                group.photos.cover = PhotoCoverRecord(hash: hash, rev: rev)
+            }
+        }
+        for hash in patch.removedHashes where group.photos.items[hash]?.state == .active {
+            group.photos.items[hash] = PhotoItemRecord(state: .removed, rev: rev)
+        }
+        if let requestedCover = patch.coverHash,
+           group.photos.items[requestedCover]?.state == .active,
+           group.photos.cover?.hash != requestedCover {
+            group.photos.cover = PhotoCoverRecord(hash: requestedCover, rev: rev)
+        } else if let currentCover = group.photos.cover?.hash, group.photos.items[currentCover]?.state != .active {
+            group.photos.cover = PhotoCoverRecord(hash: group.photos.activeHashes.first, rev: rev)
+        }
+
+        guard !existed || group != before else { return false }
+        gearGroups[id] = group
+        return true
     }
 
     mutating func moveEntry(from: String, to: String) {

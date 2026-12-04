@@ -167,7 +167,8 @@ enum GearMutationService {
             let from = photos.groupIDs(category: source.category, keys: source.rawKeys)
             let to = photos.groupIDs(category: target.category, keys: target.rawKeys)
             guard from.count <= 1, to.count <= 1 else { return }
-            let keys = source.rawKeys + target.rawKeys
+            let existingKeys = (from + to).compactMap { photos.gearGroups[$0]?.binding.rawKeys }.flatMap { $0 }
+            let keys = source.rawKeys + target.rawKeys + existingKeys
             if let src = from.first, let dst = to.first, src != dst {
                 photos.mergeGroups(source: src, target: dst, keys: keys, rev: photos.nextRevision())
             } else {

@@ -53,6 +53,7 @@ struct GearLibraryView: View {
     @State private var itemToDelete: GearItem? = nil
     @State private var showNewGearSheet: Bool = false
     @State private var showAIAuditSheet: Bool = false
+    @State private var lightboxPresentation: PhotoLightboxPresentation? = nil
 
     private var rawItems: [GearItem] {
         store.gearItems(for: selectedCategory)
@@ -188,13 +189,34 @@ struct GearLibraryView: View {
         )
     }
 
+    private func openGearLightbox(for item: GearItem) {
+        let photoSet = store.gearPhotoSet(for: item)
+        let ordered = photoSet.orderedActiveHashes
+        guard !ordered.isEmpty else { return }
+        let cover = photoSet.effectiveCover
+        let items = ordered.map { LightboxPhotoItem(id: $0, source: .stored(hash: $0), isCover: $0 == cover) }
+        lightboxPresentation = PhotoLightboxPresentation(
+            items: items,
+            initialIndex: 0,
+            title: item.canonicalDisplayName
+        )
+    }
+
     private func gearCardCell(for item: GearItem) -> some View {
-        GearCardView(item: item, onEdit: { editingItem = item }, onOpenJournalEntry: onOpenJournalEntry)
+        let hasPhotos = !store.gearPhotoSet(for: item).activeHashes.isEmpty
+        return GearCardView(item: item, onEdit: { editingItem = item }, onOpenJournalEntry: onOpenJournalEntry)
             .contextMenu {
                 Button {
                     editingItem = item
                 } label: {
                     Label(L10n.t("编辑器材", "Edit Gear"), systemImage: "pencil")
+                }
+                if hasPhotos {
+                    Button {
+                        openGearLightbox(for: item)
+                    } label: {
+                        Label(L10n.t("查看实拍大图", "View Photos"), systemImage: "photo")
+                    }
                 }
                 Divider()
                 Button(role: .destructive) {
@@ -526,6 +548,7 @@ struct GearLibraryView: View {
                                 category: category,
                                 isReadOnlyProtected: store.isReadOnlyProtected,
                                 onSelectItem: { editingItem = $0 },
+                                onViewItemPhotos: { openGearLightbox(for: $0) },
                                 onDeleteItem: { itemToDelete = $0 },
                                 onOpenJournalEntry: onOpenJournalEntry,
                                 isExpanded: Binding(
@@ -549,6 +572,10 @@ struct GearLibraryView: View {
         }
         .sheet(isPresented: $showAIAuditSheet) {
             AIHealthCheckSheet(initialCategory: selectedCategory)
+                .environmentObject(store)
+        }
+        .sheet(item: $lightboxPresentation) { presentation in
+            PhotoLightboxView(presentation: presentation)
                 .environmentObject(store)
         }
         .gearDeleteConfirmation(targetItem: $itemToDelete)
@@ -660,6 +687,7 @@ private struct BrandSectionView: View {
     let category: GearCategory
     let isReadOnlyProtected: Bool
     let onSelectItem: (GearItem) -> Void
+    let onViewItemPhotos: (GearItem) -> Void
     let onDeleteItem: (GearItem) -> Void
     let onOpenJournalEntry: (String) -> Void
     @Binding var isExpanded: Bool
@@ -754,12 +782,20 @@ private struct BrandSectionView: View {
                     spacing: 12
                 ) {
                     ForEach(group.items) { item in
+                        let hasPhotos = !store.gearPhotoSet(for: item).activeHashes.isEmpty
                         GearCardView(item: item, onEdit: { onSelectItem(item) }, onOpenJournalEntry: onOpenJournalEntry)
                             .contextMenu {
                                 Button {
                                     onSelectItem(item)
                                 } label: {
                                     Label(L10n.t("编辑器材", "Edit Gear"), systemImage: "pencil")
+                                }
+                                if hasPhotos {
+                                    Button {
+                                        onViewItemPhotos(item)
+                                    } label: {
+                                        Label(L10n.t("查看实拍大图", "View Photos"), systemImage: "photo")
+                                    }
                                 }
                                 Divider()
                                 Button(role: .destructive) {
