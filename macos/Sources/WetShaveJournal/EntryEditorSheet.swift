@@ -236,7 +236,8 @@ struct EntryEditorSheet: View {
                                     Button {
                                         _ = pastePhotoFromClipboard(showEmptyHint: true)
                                     } label: {
-                                        Label(L10n.t("粘贴 (⌘V)", "Paste (⌘V)"), systemImage: "doc.on.clipboard")
+                                        Label(L10n.t("粘贴", "Paste"), systemImage: "doc.on.clipboard")
+                                            .fixedSize()
                                             .font(.system(size: 12.5))
                                     }
                                     .buttonStyle(.bordered)
@@ -305,7 +306,7 @@ struct EntryEditorSheet: View {
                 .padding(.top, 10)
             }
 
-            HStack {
+            HStack(spacing: 16) {
                 Spacer()
                 Button(L10n.t("取消", "Cancel")) { dismiss() }
                     .keyboardShortcut(.cancelAction)
@@ -320,7 +321,7 @@ struct EntryEditorSheet: View {
             .padding(.horizontal, 22)
             .padding(.vertical, 16)
         }
-        .frame(minWidth: 440, idealWidth: 700, maxWidth: .infinity,
+        .frame(minWidth: 540, idealWidth: 720, maxWidth: .infinity,
                minHeight: 340, idealHeight: min(760, (NSScreen.main?.visibleFrame.height ?? 840) - 100), maxHeight: .infinity)
         .onAppear {
             loadInitialValues()
@@ -344,14 +345,14 @@ struct EntryEditorSheet: View {
     }
 
     private var preparationSection: some View {
-        editorSection(L10n.t("剃前准备", "Preparation")) {
+        editorSection(L10n.t("须前", "Pre-Shave")) {
             HStack(spacing: 20) {
                 Toggle(L10n.t("浴后", "Post-Shower"), isOn: $afterShower)
                 Toggle(L10n.t("热敷", "Hot Towel"), isOn: $hotTowel)
             }
             .toggleStyle(.checkbox)
             GearAutocompleteField(
-                title: GearCategory.preShave.singularName,
+                title: L10n.t("须前产品", "Pre-Shave Product"),
                 category: .preShave,
                 text: $preShave,
                 placeholder: L10n.t("选填...", "Optional..."),
@@ -363,7 +364,8 @@ struct EntryEditorSheet: View {
     }
 
     private var coreShaveSection: some View {
-        editorSection(L10n.t("核心刮剃", "Shaving Setup")) {
+        let optionalBowl = latheringMode != .bowl && bowlName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        return editorSection(L10n.t("过程", "Shave")) {
             GearAutocompleteField(
                 title: GearCategory.razor.singularName,
                 category: .razor,
@@ -431,11 +433,12 @@ struct EntryEditorSheet: View {
                 title: GearCategory.bowl.singularName,
                 category: .bowl,
                 text: $bowlName,
-                placeholder: L10n.t("选填...", "Optional..."),
+                placeholder: optionalBowl ? L10n.t("脸起/手起可留空", "Optional for face or hand lather") : L10n.t("选填...", "Optional..."),
                 onSelectItem: { selected, inserted in
                     selectedGearBindings[.bowl] = (inserted, selected)
                 }
             )
+            .opacity(optionalBowl ? 0.72 : 1)
             methodChoices(L10n.t("取皂方式", "Loading"), options: SoapLoadingMethod.allCases,
                           selection: $loadingMethod, label: { $0.displayName })
             methodChoices(L10n.t("起泡方式", "Lathering"), options: LatheringMethod.allCases,
@@ -470,10 +473,10 @@ struct EntryEditorSheet: View {
     }
 
     private var aftercareSection: some View {
-        editorSection(L10n.t("剃后护理", "Aftercare")) {
+        editorSection(L10n.t("须后", "Post-Shave")) {
             Toggle(L10n.t("明矾", "Alum Block"), isOn: $useAlum).toggleStyle(.checkbox)
             GearAutocompleteField(
-                title: GearCategory.afterShave.singularName,
+                title: L10n.t("须后水/乳", "Aftershave / Balm"),
                 category: .afterShave,
                 text: $afterShave,
                 placeholder: L10n.t("选填...", "Optional..."),
@@ -485,7 +488,7 @@ struct EntryEditorSheet: View {
     }
 
     private var evaluationSection: some View {
-        editorSection(L10n.t("过程与评价", "Passes & Evaluation")) {
+        editorSection(L10n.t("评价", "Review")) {
             if isAdjustableRazor {
                 TagPill(text: L10n.t("可调刀", "Adjustable"), color: ShaveTheme.accent)
             }
@@ -1053,6 +1056,7 @@ struct GearAutocompleteField: View {
 
     @State private var isExpanded: Bool = false
     @State private var isHoveringDropdown: Bool = false
+    @State private var menuSort: GearSortMode = .usageCount
     @State private var showQuickCreateAlert: Bool = false
     @State private var newItemName: String = ""
     @State private var newItemBrand: String = ""
@@ -1064,7 +1068,7 @@ struct GearAutocompleteField: View {
     }
 
     private var allItems: [GearItem] {
-        store.searchCandidates(for: category, query: "")
+        store.gearItems(for: category)
     }
 
     var body: some View {
@@ -1111,16 +1115,12 @@ struct GearAutocompleteField: View {
                 )
 
                 Menu {
-                    ForEach(allItems.prefix(40)) { item in
-                        Button {
-                            let inserted = GearCatalogService.autocompleteInsertText(for: item, in: allItems)
-                            text = inserted
-                            isExpanded = false
-                            isFocused = false
-                            onSelectItem?(item, inserted)
-                        } label: {
-                            Text("[\(L10n.brandDisplay(item.brand))] \(item.model) (\(item.count))")
-                        }
+                    GearChoiceMenu(items: allItems, sort: $menuSort) { item in
+                        let inserted = GearCatalogService.autocompleteInsertText(for: item, in: allItems)
+                        text = inserted
+                        isExpanded = false
+                        isFocused = false
+                        onSelectItem?(item, inserted)
                     }
                     Divider()
                     Button(L10n.t("新建\(title)…", "New \(title)…")) {

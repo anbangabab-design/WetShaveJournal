@@ -364,7 +364,13 @@ struct RandomDrawView: View {
                                 isLocked: lockedCategories.contains(cat),
                                 matchingRazor: cat == .blade ? (lockedRazor ?? activeRazor) : nil,
                                 matchingBlade: cat == .razor ? lockedBlade : nil,
-                                eligibleCount: eligiblePool(for: cat).count,
+                                choices: eligiblePool(for: cat),
+                                onSelect: { item in
+                                    invalidatePendingAI()
+                                    drawnItems[cat] = item
+                                    syncPartner(after: cat)
+                                    if !advisorReason.isEmpty { isAIAdjustedManually = true }
+                                },
                                 onToggleLock: { toggleLock(cat) },
                                 onRollSingle: { drawSingle(cat) }
                             )
@@ -531,7 +537,10 @@ struct RandomDrawView: View {
             drawnItems[category] = candidates.randomElement()
         }
 
-        guard autoSyncPartner else { return }
+        if autoSyncPartner { syncPartner(after: category) }
+    }
+
+    private func syncPartner(after category: GearCategory) {
 
         // 抽剃须刀后，若刀片启用且未锁定，自动同步兼容刀片
         if category == .razor && enabledCategories.contains(.blade) && !lockedCategories.contains(.blade) {
@@ -617,7 +626,10 @@ private struct DrawSlotCard: View {
     let isLocked: Bool
     let matchingRazor: GearItem?
     let matchingBlade: GearItem?
-    let eligibleCount: Int
+    let choices: [GearItem]
+    let onSelect: (GearItem) -> Void
+    @State private var menuSort: GearSortMode = .usageCount
+    private var eligibleCount: Int { choices.count }
     let onToggleLock: () -> Void
     let onRollSingle: () -> Void
 
@@ -648,6 +660,17 @@ private struct DrawSlotCard: View {
                     .foregroundStyle(.tertiary)
 
                 Spacer()
+
+                Menu {
+                    GearChoiceMenu(items: choices, sort: $menuSort, onSelect: onSelect)
+                } label: {
+                    Image(systemName: "list.bullet")
+                }
+                .menuIndicator(.hidden)
+                .fixedSize()
+                .accessibilityLabel(L10n.t("选择器材", "Choose Gear"))
+                .help(L10n.t("选择器材", "Choose Gear"))
+                .disabled(isLocked || choices.isEmpty)
 
                 Button(action: onToggleLock) {
                     Image(systemName: isLocked ? "lock.fill" : "lock.open")

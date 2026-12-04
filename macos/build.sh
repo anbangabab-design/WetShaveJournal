@@ -2,9 +2,9 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
-VERSION="1.4.9.1"
+VERSION="1.4.9.2"
 BUNDLE_SHORT_VERSION="$(cut -d. -f1-3 <<< "$VERSION")"
-BUILD_NUM="30"
+BUILD_NUM="31"
 APP_NAME="WetShaveJournal"
 ARCH_TAG="arm64"
 STAGE_DIR="/tmp/WetShaveJournal_stage"

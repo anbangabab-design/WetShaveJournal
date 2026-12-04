@@ -1465,6 +1465,7 @@ struct StatsView: View {
                 )
             }
             .menuStyle(.borderlessButton)
+            .menuIndicator(.hidden)
             .fixedSize()
 
             Picker("Mode", selection: $comboFilter) {
@@ -1480,31 +1481,10 @@ struct StatsView: View {
 
     @ViewBuilder
     private func comboRazorBrandMenuEntry(_ group: ComboRazorBrandGroup) -> some View {
-        if group.options.count == 1, let only = group.options.first {
-            comboRazorMenuItem(only, includeBrand: true, includeMetricHint: true)
-        } else {
-            let activeOptions = group.options.filter { !$0.isInactive }
-            let inactiveOptions = group.options.filter(\.isInactive)
-            let containsSelected = group.options.contains { $0.identity == selectedComboRazorIdentity }
-            let brandTitle = "\(L10n.brandDisplay(group.brand)) (\(group.options.count))"
-
-            Menu {
-                ForEach(activeOptions) { opt in
-                    comboRazorMenuItem(opt, includeBrand: false, includeMetricHint: true)
-                }
-                if !activeOptions.isEmpty && !inactiveOptions.isEmpty {
-                    Divider()
-                }
-                ForEach(inactiveOptions) { opt in
-                    comboRazorMenuItem(opt, includeBrand: false, includeMetricHint: true)
-                }
-            } label: {
-                if containsSelected {
-                    Label(brandTitle, systemImage: "checkmark")
-                } else {
-                    Text(brandTitle)
-                }
-            }
+        CascadingBrandEntry(brand: group.brand, items: group.options,
+                            isInactive: { $0.isInactive },
+                            selected: group.options.contains { $0.identity == selectedComboRazorIdentity }) { option, single in
+            comboRazorMenuItem(option, includeBrand: single, includeMetricHint: true)
         }
     }
 
@@ -1743,5 +1723,82 @@ private struct HorizontalRankingBarList: View {
             }
             .padding(.top, 4)
         }
+    }
+}
+
+struct BrandMenuItems<Item> {
+    let single: Item?
+    let active: [Item]
+    let inactive: [Item]
+
+    init(_ items: [Item], isInactive: (Item) -> Bool) {
+        single = items.count == 1 ? items.first : nil
+        active = items.filter { !isInactive($0) }
+        inactive = items.filter(isInactive)
+    }
+}
+
+struct CascadingBrandEntry<Item: Identifiable, Row: View>: View {
+    let brand: String
+    let items: [Item]
+    let isInactive: (Item) -> Bool
+    let selected: Bool
+    @ViewBuilder let row: (Item, Bool) -> Row
+
+    var body: some View {
+        let entries = BrandMenuItems(items, isInactive: isInactive)
+        if let only = entries.single {
+            row(only, true)
+        } else {
+            let title = "\(L10n.brandDisplay(brand)) (\(items.count))"
+            Menu {
+                ForEach(entries.active) { row($0, false) }
+                if !entries.active.isEmpty && !entries.inactive.isEmpty { Divider() }
+                ForEach(entries.inactive) { row($0, false) }
+            } label: {
+                if selected { Label(title, systemImage: "checkmark") } else { Text(title) }
+            }
+        }
+    }
+}
+
+struct GearChoiceMenu: View {
+    let items: [GearItem]
+    @Binding var sort: GearSortMode
+    let onSelect: (GearItem) -> Void
+
+    var body: some View {
+        let recent = GearOrdering.sortItems(items.filter { !$0.lastUsedDate.isEmpty }, by: .recentlyUsed, prioritizeActive: false).prefix(5)
+        let groups = GearOrdering.brandGroups(for: items, by: sort, prioritizeActive: true)
+        if !recent.isEmpty {
+            Section(L10n.t("最近用过", "Recently Used")) {
+                ForEach(recent) { choice($0, includeBrand: true) }
+            }
+        }
+        Menu(L10n.t("排序", "Sort")) {
+            Picker(L10n.t("排序", "Sort"), selection: $sort) {
+                ForEach([GearSortMode.usageCount, .recentlyUsed, .nameAZ, .specType], id: \.self) {
+                    Text($0.label).tag($0)
+                }
+            }
+        }
+        Divider()
+        let active = groups.filter { $0.items.contains { $0.status.searchPriority < 2 } }
+        let inactive = groups.filter { $0.items.allSatisfy { $0.status.searchPriority >= 2 } }
+        ForEach(active) { brandEntry($0) }
+        if !active.isEmpty && !inactive.isEmpty { Divider() }
+        ForEach(inactive) { brandEntry($0) }
+    }
+
+    private func brandEntry(_ group: BrandGroup) -> some View {
+        CascadingBrandEntry(brand: group.brand, items: group.items, isInactive: { $0.status.searchPriority >= 2 }, selected: false) {
+            choice($0, includeBrand: $1)
+        }
+    }
+
+    private func choice(_ item: GearItem, includeBrand: Bool) -> some View {
+        let name = includeBrand ? item.canonicalDisplayName : item.model
+        let label = item.status.searchPriority >= 2 ? "\(name) · \(item.status.displayName)" : name
+        return Button(label) { onSelect(item) }
     }
 }

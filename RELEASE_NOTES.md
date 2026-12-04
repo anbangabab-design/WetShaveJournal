@@ -1,9 +1,11 @@
 ## English
 
-- The SOTD editor follows the shave from preparation through aftercare and evaluation. Gear rows share a common layout, with quick creation in each dropdown. Loading and lathering choices show a checkmark.
-- The journal and statistics share five shave intervals. Each entry shows the gap from the previous recorded shave day. Filter by interval alongside result and comfort, with a compact filter menu in narrow lists.
+- Choose gear by brand and model in the SOTD editor or draw slots. Recent items and four sorting options help with longer menus. Merge candidates expand when searching.
+- The SOTD editor uses shorter section titles and marks the bowl as optional for face or hand lather.
+- Import a gear library from JSON, CSV or XML in Settings. Download a template, review new items, duplicates and invalid rows, then confirm. The app backs up the journal before saving. Usage counts and last-used dates come from journal entries.
 
 ## 简体中文
 
-- SOTD 编辑器按剃前准备、核心刮剃、剃后护理、过程与评价排列。装备行对齐，新建器材收进对应下拉菜单，取皂与起泡选项用勾选标记显示。
-- 日记列表与统计共用五档刮剃间隔。日期旁显示距上一个刮剃日的间隔，可与效果、肤感组合筛选。窄列表会将筛选项收进同一菜单。
+- 记录 SOTD 或手动配装时，可以按品牌选型号，也可以从最近用过的器材中选择。菜单支持四种排序，合并器材时搜索会展开匹配的品牌。
+- SOTD 编辑器分为须前、过程、须后和评价。选择脸起或手起后，空的剃须碗栏会提示可留空。
+- 设置页支持导入 JSON、CSV 和 XML 装备库，并提供 CSV 和 JSON 模板。确认前可核对新增、重复和异常项，保存前自动备份日记。使用次数和最近使用日期由本机日记计算。

@@ -861,6 +861,7 @@ struct GearMergeTargetPopover: View {
     @Binding var selectedTargetID: String
     @Binding var isPresented: Bool
 
+    @State private var expandedBrands: Set<String> = []
     @State private var searchText: String = ""
     @State private var sortMode: GearMergeTargetSortMode = .recommended
     @State private var hoveredID: String? = nil
@@ -1067,52 +1068,34 @@ struct GearMergeTargetPopover: View {
 
     @ViewBuilder
     private func brandSectionBlock(_ section: GearMergeTargetBrandSection) -> some View {
-        HStack(spacing: 6) {
-            Text(L10n.brandDisplay(section.brand))
-                .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
-            Text("(\(section.items.count))")
-                .font(.system(size: 11.5, design: .monospaced))
-                .foregroundStyle(.tertiary)
-            Spacer()
+        brandRows(brand: section.brand, items: section.items)
+    }
+
+    private func brandRows(brand: String, items: [GearMergeCandidate]) -> some View {
+        let searching = !searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        return DisclosureGroup(isExpanded: Binding(
+            get: { searching || expandedBrands.contains(brand) },
+            set: { expanded in
+                if expanded { expandedBrands.insert(brand) } else { expandedBrands.remove(brand) }
+            }
+        )) {
+            ForEach(items) { candidate in
+                candidateRow(candidate, showBrandInline: false, showReasonBadge: false)
+            }
+        } label: {
+            Text("\(L10n.brandDisplay(brand)) (\(items.count))")
+                .font(.subheadline.weight(.semibold))
         }
         .padding(.horizontal, 8)
-        .padding(.top, 6)
-        .padding(.bottom, 2)
-
-        ForEach(section.items) { cand in
-            candidateRow(cand, showBrandInline: false, showReasonBadge: false)
-        }
     }
 
     @ViewBuilder
     private func flatCandidateList(_ list: [GearMergeCandidate]) -> some View {
-        let activeList = list.filter { $0.item.status.searchPriority < 2 }
-        let inactiveList = list.filter { $0.item.status.searchPriority >= 2 }
-
-        ForEach(activeList) { cand in
-            candidateRow(cand, showBrandInline: true, showReasonBadge: false)
-        }
-
-        if !inactiveList.isEmpty {
-            if !activeList.isEmpty {
-                Divider()
-                    .padding(.vertical, 6)
-            }
-            Text(
-                source.category == .blade
-                    ? L10n.t("无库存", "Out of Stock")
-                    : L10n.t("已出 / 停用", "Sold / Inactive")
-            )
-            .font(.system(size: 11.5, weight: .semibold))
-            .foregroundStyle(.tertiary)
-            .padding(.horizontal, 8)
-            .padding(.top, 2)
-
-            ForEach(inactiveList) { cand in
-                candidateRow(cand, showBrandInline: true, showReasonBadge: false)
-            }
+        let groups = Dictionary(grouping: list, by: { $0.item.brand })
+        var seen = Set<String>()
+        let brands = list.map { $0.item.brand }.filter { seen.insert($0).inserted }
+        ForEach(brands, id: \.self) { brand in
+            brandRows(brand: brand, items: groups[brand] ?? [])
         }
     }
 

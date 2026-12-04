@@ -10,6 +10,7 @@ struct SettingsView: View {
     @State private var showAPIKey: Bool = false
     @State private var isTestingAI: Bool = false
     @State private var aiTestResult: (ok: Bool, message: String)? = nil
+    @State private var showGearImport = false
     @State private var showBatchLogoFinder: Bool = false
 
     private var appIconImage: NSImage {
@@ -280,6 +281,14 @@ struct SettingsView: View {
                                 Label(L10n.t("导出 CSV", "Export CSV"), systemImage: "square.and.arrow.up")
                             }
                             .buttonStyle(.bordered)
+
+                            Button {
+                                showGearImport = true
+                            } label: {
+                                Label(L10n.t("导入装备库", "Import Gear Library"), systemImage: "square.and.arrow.down")
+                            }
+                            .buttonStyle(.bordered)
+                            .disabled(store.isReadOnlyProtected)
 
                             Button {
                                 showBatchLogoFinder = true
@@ -598,6 +607,9 @@ struct SettingsView: View {
             .frame(maxWidth: 860, alignment: .leading)
             .frame(maxWidth: .infinity, alignment: .leading)
         }
+        .sheet(isPresented: $showGearImport) {
+            GearImportSheet().environmentObject(store)
+        }
         .sheet(isPresented: $showBatchLogoFinder) {
             AIBatchLogoFinderSheet()
                 .environmentObject(store)
@@ -671,5 +683,99 @@ struct SettingsView: View {
         } catch {
             store.showToast(L10n.t("导出失败：\(error.localizedDescription)", "Export failed: \(error.localizedDescription)"), isLoading: false)
         }
+    }
+}
+
+private struct GearImportSheet: View {
+    @EnvironmentObject private var store: JournalStore
+    @Environment(\.dismiss) private var dismiss
+    @State private var preview: GearImportPreview?
+    @State private var filename = ""
+    @State private var loading = false
+    @State private var errorMessage: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text(L10n.t("导入装备库", "Import Gear Library")).font(.title2.bold())
+            HStack {
+                Button(L10n.t("选择文件…", "Choose File…"), action: chooseFile)
+                    .disabled(loading)
+                Menu(L10n.t("导出导入模板", "Export Template")) {
+                    Button("CSV") { saveTemplate(json: false) }
+                    Button("JSON") { saveTemplate(json: true) }
+                }
+                .fixedSize()
+                if loading { ProgressView().controlSize(.small) }
+            }
+            if !filename.isEmpty { Text(filename).font(.caption).foregroundStyle(.secondary) }
+            if let preview {
+                Text(L10n.t("共 \(preview.count) 项 · 新增 \(preview.added.count) · 跳过 \(preview.skipped.count) · 异常 \(preview.issues.count)",
+                            "\(preview.count) total · \(preview.added.count) new · \(preview.skipped.count) skipped · \(preview.issues.count) invalid"))
+                List {
+                    if !preview.added.isEmpty {
+                        Section(L10n.t("待新增", "To Import")) {
+                            ForEach(preview.added) { Text("\($0.category.singularName) · \($0.rule.name)") }
+                        }
+                    }
+                    if !preview.skipped.isEmpty {
+                        Section(L10n.t("重复项", "Duplicates")) {
+                            ForEach(preview.skipped) { Text("#\($0.id) · \($0.rule.name)") }
+                        }
+                    }
+                    if !preview.issues.isEmpty {
+                        Section(L10n.t("忽略原因", "Ignored Rows")) {
+                            ForEach(preview.issues, id: \.self) { Text($0) }
+                        }
+                    }
+                }
+            } else { Spacer() }
+            if let errorMessage { Text(errorMessage).foregroundStyle(.red).textSelection(.enabled) }
+            HStack {
+                Spacer()
+                Button(L10n.t("取消", "Cancel")) { dismiss() }.keyboardShortcut(.cancelAction)
+                Button(L10n.t("确认导入", "Import")) {
+                    do {
+                        let count = try store.importGear(preview?.added ?? [])
+                        store.showToast(L10n.t("已导入 \(count) 件器材", "Imported \(count) items"))
+                        dismiss()
+                    } catch { errorMessage = error.localizedDescription }
+                }
+                .keyboardShortcut(.defaultAction)
+                .disabled(store.isReadOnlyProtected || loading || preview?.added.isEmpty != false)
+            }
+        }
+        .padding(20)
+        .frame(width: 510, height: 440)
+    }
+
+    private func chooseFile() {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.json, .commaSeparatedText, .xml]
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        preview = nil
+        errorMessage = nil
+        loading = true
+        filename = url.lastPathComponent
+        let existing = store.gearImportIdentities
+        Task {
+            defer { loading = false }
+            do {
+                preview = try await Task.detached(priority: .userInitiated) {
+                    let scoped = url.startAccessingSecurityScopedResource()
+                    defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+                    return try GearImportService.preview(data: Data(contentsOf: url), fileExtension: url.pathExtension, existing: existing)
+                }.value
+            } catch { errorMessage = error.localizedDescription }
+        }
+    }
+
+    private func saveTemplate(json: Bool) {
+        let panel = NSSavePanel()
+        panel.allowedContentTypes = json ? [.json] : [.commaSeparatedText]
+        panel.nameFieldStringValue = json ? "gear-template.json" : "gear-template.csv"
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        do {
+            try (json ? GearImportService.jsonTemplate : GearImportService.csvTemplate).write(to: url, atomically: true, encoding: .utf8)
+        } catch { errorMessage = error.localizedDescription }
     }
 }

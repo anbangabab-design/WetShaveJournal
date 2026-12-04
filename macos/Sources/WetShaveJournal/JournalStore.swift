@@ -410,6 +410,40 @@ final class JournalStore: ObservableObject {
         statisticsSnapshot.bladeLongevityStats
     }
 
+    var gearImportIdentities: Set<GearIdentity> {
+        Set(GearCategory.allCases.flatMap { category in
+            gearItems(for: category).map(GearIdentity.init(item:))
+        })
+    }
+
+    func importGear(_ items: [GearImportItem]) throws -> Int {
+        guard !isReadOnlyProtected else { throw JournalPersistenceError.readOnlyProtected }
+        var seen = gearImportIdentities
+        var occupied = Set(database.overrides.keys)
+        for category in GearCategory.allCases {
+            for item in gearItems(for: category) { occupied.formUnion(item.rawKeys) }
+        }
+        var candidate = database
+        var inserted = 0
+        for item in items where seen.insert(item.identity).inserted {
+            let category = item.category.rawValue
+            var key = "\(category)|\(GearKnowledgeBase.normalizeKey(item.rule.name))"
+            // Variants can share a display name. Preserve every existing alias mapping.
+            if occupied.contains(key) { key = "\(category)|import-\(UUID().uuidString)" }
+            occupied.insert(key)
+            var rule = item.rule
+            rule.updatedAt = SyncTimestamp.nowISO8601()
+            candidate.overrides[key] = rule
+            if item.pending { candidate.pending.append(key) }
+            inserted += 1
+        }
+        if inserted > 0 {
+            try repository.createVerifiedBackup(fallbackDatabase: database)
+            try commit(candidate)
+        }
+        return inserted
+    }
+
     func exportGearLibraryCSV() -> String {
         GearCatalogService.exportGearLibraryCSV(catalog: catalogSnapshot)
     }
