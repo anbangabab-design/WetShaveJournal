@@ -44,6 +44,7 @@ struct GearEditorSheet: View {
 
     // 合并、拆分与删除状态
     @State private var mergeTargetID: String = ""
+    @State private var showMergeTargetPopover: Bool = false
     @State private var showMergeConfirm: Bool = false
     @State private var rawKeyToSplit: String? = nil
     @State private var itemToDelete: GearItem? = nil
@@ -53,6 +54,11 @@ struct GearEditorSheet: View {
     private var mergeCandidates: [GearItem] {
         guard let current = item else { return [] }
         return store.gearItems(for: current.category).filter { $0.id != current.id }
+    }
+
+    private var selectedMergeTarget: GearItem? {
+        guard !mergeTargetID.isEmpty else { return nil }
+        return mergeCandidates.first(where: { $0.id == mergeTargetID })
     }
 
     private var headerBrandName: String {
@@ -410,13 +416,65 @@ struct GearEditorSheet: View {
                                     .font(.system(size: 16, weight: .semibold))
 
                                 HStack(spacing: 10) {
-                                    Picker("Target", selection: $mergeTargetID) {
-                                        Text(L10n.t("选择要并入的目标器材...", "Merge into another item...")).tag("")
-                                        ForEach(mergeCandidates) { cand in
-                                            Text("[\(L10n.brandDisplay(cand.brand))] \(cand.name) (\(cand.count))").tag(cand.id)
+                                    Button {
+                                        showMergeTargetPopover.toggle()
+                                    } label: {
+                                        HStack(spacing: 8) {
+                                            if let target = selectedMergeTarget {
+                                                BrandAvatarView(brand: target.brand, size: 18, maxWidth: 26, category: target.category)
+                                                Text("[\(L10n.brandDisplay(target.brand))] \(target.model.isEmpty ? target.name : target.model)")
+                                                    .font(.system(size: 13.5, weight: .medium))
+                                                    .foregroundStyle(.primary)
+                                                    .lineLimit(1)
+                                                    .truncationMode(.tail)
+                                                if !target.status.isDefaultNormal {
+                                                    TagPill(text: target.status.displayName, color: ShaveTheme.statusColor(for: target.status))
+                                                        .fixedSize()
+                                                }
+                                                Text("(\(target.count))")
+                                                    .font(.system(size: 12.5, design: .monospaced))
+                                                    .foregroundStyle(.secondary)
+                                                    .fixedSize()
+                                            } else {
+                                                Image(systemName: "magnifyingglass")
+                                                    .font(.system(size: 12.5))
+                                                    .foregroundStyle(.secondary)
+                                                Text(L10n.t("选择要并入的目标器材...", "Merge into another item..."))
+                                                    .font(.system(size: 13.5))
+                                                    .foregroundStyle(.secondary)
+                                                    .lineLimit(1)
+                                            }
+                                            Spacer(minLength: 4)
+                                            Image(systemName: "chevron.up.chevron.down")
+                                                .font(.system(size: 10.5, weight: .semibold))
+                                                .foregroundStyle(.secondary)
                                         }
+                                        .padding(.horizontal, 11)
+                                        .padding(.vertical, 7)
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                        .background(
+                                            RoundedRectangle(cornerRadius: 9, style: .continuous)
+                                                .fill(ShaveTheme.subtleSurface(scheme))
+                                        )
+                                        .overlay(
+                                            RoundedRectangle(cornerRadius: 9, style: .continuous)
+                                                .stroke(
+                                                    showMergeTargetPopover ? ShaveTheme.accent.opacity(0.55) : ShaveTheme.cardBorder(scheme),
+                                                    lineWidth: 1
+                                                )
+                                        )
+                                        .contentShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
                                     }
-                                    .labelsHidden()
+                                    .buttonStyle(.plain)
+                                    .disabled(mergeCandidates.isEmpty || store.isReadOnlyProtected)
+                                    .popover(isPresented: $showMergeTargetPopover, arrowEdge: .bottom) {
+                                        GearMergeTargetPopover(
+                                            source: currentItem,
+                                            candidates: mergeCandidates,
+                                            selectedTargetID: $mergeTargetID,
+                                            isPresented: $showMergeTargetPopover
+                                        )
+                                    }
 
                                     Button(L10n.t("合并", "Merge")) {
                                         showMergeConfirm = true
@@ -791,5 +849,372 @@ extension View {
         onError: ((Error) -> Void)? = nil
     ) -> some View {
         modifier(GearDeleteAlertModifier(targetItem: targetItem, onDeleted: onDeleted, onError: onError))
+    }
+}
+
+/// 轻量搜索式合并目标选择 Popover（实时模糊过滤 + 推荐置顶 + 品牌分组 + 多维排序）
+struct GearMergeTargetPopover: View {
+    @Environment(\.colorScheme) private var scheme
+
+    let source: GearItem
+    let candidates: [GearItem]
+    @Binding var selectedTargetID: String
+    @Binding var isPresented: Bool
+
+    @State private var searchText: String = ""
+    @State private var sortMode: GearMergeTargetSortMode = .recommended
+    @State private var hoveredID: String? = nil
+    @FocusState private var isSearchFocused: Bool
+
+    private var plan: GearMergeTargetPlan {
+        GearMergeTargetRecommender.buildPlan(
+            for: source,
+            from: candidates,
+            query: searchText,
+            sortMode: sortMode
+        )
+    }
+
+    var body: some View {
+        let currentPlan = plan
+        let activeBrandSections = currentPlan.brandSections.filter { !$0.isInactiveSection }
+        let inactiveBrandSections = currentPlan.brandSections.filter(\.isInactiveSection)
+
+        VStack(spacing: 0) {
+            // 顶部：自动聚焦搜索框 + 紧凑排序切换
+            HStack(spacing: 8) {
+                HStack(spacing: 6) {
+                    Image(systemName: "magnifyingglass")
+                        .font(.system(size: 13))
+                        .foregroundStyle(.secondary)
+                    TextField(
+                        L10n.t("搜索品牌、型号、名称或原始写法...", "Search brand, model, name, alias..."),
+                        text: $searchText
+                    )
+                    .textFieldStyle(.plain)
+                    .font(.system(size: 13.5))
+                    .focused($isSearchFocused)
+                    .onSubmit {
+                        if currentPlan.totalMatchCount == 1 {
+                            let single = currentPlan.recommended.first
+                                ?? currentPlan.brandSections.first?.items.first
+                                ?? currentPlan.flatCandidates.first
+                            if let single {
+                                selectedTargetID = single.id
+                                isPresented = false
+                            }
+                        }
+                    }
+                    if !searchText.isEmpty {
+                        Button {
+                            searchText = ""
+                        } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .font(.system(size: 12.5))
+                                .foregroundStyle(.secondary)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6.5)
+                .background(
+                    RoundedRectangle(cornerRadius: 8.5, style: .continuous)
+                        .fill(ShaveTheme.subtleSurface(scheme))
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 8.5, style: .continuous)
+                        .stroke(ShaveTheme.cardBorder(scheme), lineWidth: 1)
+                )
+
+                Menu {
+                    ForEach(GearMergeTargetSortMode.allCases) { mode in
+                        Button {
+                            sortMode = mode
+                        } label: {
+                            if sortMode == mode {
+                                Label(mode.label, systemImage: "checkmark")
+                            } else {
+                                Text(mode.label)
+                            }
+                        }
+                    }
+                } label: {
+                    DropdownPillLabel(
+                        title: sortMode.label,
+                        systemImage: "arrow.up.arrow.down",
+                        active: sortMode != .recommended
+                    )
+                }
+                .menuStyle(.borderlessButton)
+                .fixedSize()
+            }
+            .padding(12)
+
+            Divider()
+
+            // 主体候选列表
+            if currentPlan.totalMatchCount == 0 {
+                VStack(spacing: 8) {
+                    Spacer(minLength: 0)
+                    Image(systemName: "magnifyingglass")
+                        .font(.system(size: 24))
+                        .foregroundStyle(.tertiary)
+                    Text(L10n.t("无匹配的候选器材", "No matching merge targets"))
+                        .font(.system(size: 13.5, weight: .medium))
+                        .foregroundStyle(.secondary)
+                    if !searchText.isEmpty {
+                        Button(L10n.t("清除搜索", "Clear Search")) {
+                            searchText = ""
+                        }
+                        .buttonStyle(.link)
+                        .font(.system(size: 12.5))
+                    }
+                    Spacer(minLength: 0)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 4) {
+                        // 1. 推荐合并目标（默认「推荐优先」置顶最多 5 项）
+                        if !currentPlan.recommended.isEmpty {
+                            HStack(spacing: 5) {
+                                Image(systemName: "sparkles")
+                                    .font(.system(size: 11, weight: .semibold))
+                                    .foregroundStyle(ShaveTheme.accent)
+                                Text(L10n.t("推荐合并目标", "Recommended Targets"))
+                                    .font(.system(size: 12, weight: .semibold))
+                                    .foregroundStyle(ShaveTheme.accent)
+                                Spacer()
+                            }
+                            .padding(.horizontal, 8)
+                            .padding(.top, 4)
+                            .padding(.bottom, 2)
+
+                            ForEach(currentPlan.recommended) { cand in
+                                candidateRow(cand, showBrandInline: true, showReasonBadge: true)
+                            }
+
+                            if !currentPlan.brandSections.isEmpty {
+                                Divider()
+                                    .padding(.vertical, 6)
+                            }
+                        }
+
+                        // 2. 按品牌分组展示候选（在用品牌优先，已出/空瓶沉底）
+                        if !activeBrandSections.isEmpty {
+                            ForEach(activeBrandSections) { section in
+                                brandSectionBlock(section)
+                            }
+                        }
+
+                        if !inactiveBrandSections.isEmpty {
+                            if !activeBrandSections.isEmpty {
+                                Divider()
+                                    .padding(.vertical, 6)
+                            }
+                            Text(
+                                source.category == .blade
+                                    ? L10n.t("无库存", "Out of Stock")
+                                    : L10n.t("已出 / 停用", "Sold / Inactive")
+                            )
+                            .font(.system(size: 11.5, weight: .semibold))
+                            .foregroundStyle(.tertiary)
+                            .padding(.horizontal, 8)
+                            .padding(.top, 2)
+
+                            ForEach(inactiveBrandSections) { section in
+                                brandSectionBlock(section)
+                            }
+                        }
+
+                        // 3. 非推荐/非品牌分组模式（使用次数 / 最近使用 / 类型）
+                        if !currentPlan.flatCandidates.isEmpty {
+                            flatCandidateList(currentPlan.flatCandidates)
+                        }
+                    }
+                    .padding(10)
+                }
+            }
+
+            Divider()
+
+            // 底部汇总栏
+            HStack(spacing: 8) {
+                Text(L10n.t("共 \(currentPlan.totalMatchCount) 项候选", "\(currentPlan.totalMatchCount) candidates"))
+                    .font(.system(size: 12))
+                    .foregroundStyle(.secondary)
+                Spacer()
+                if !selectedTargetID.isEmpty {
+                    Button(L10n.t("清除选择", "Clear Selection")) {
+                        selectedTargetID = ""
+                        isPresented = false
+                    }
+                    .font(.system(size: 12))
+                    .buttonStyle(.link)
+                }
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
+        }
+        .frame(width: 420, height: 450)
+        .onAppear {
+            DispatchQueue.main.async {
+                isSearchFocused = true
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func brandSectionBlock(_ section: GearMergeTargetBrandSection) -> some View {
+        HStack(spacing: 6) {
+            Text(L10n.brandDisplay(section.brand))
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+            Text("(\(section.items.count))")
+                .font(.system(size: 11.5, design: .monospaced))
+                .foregroundStyle(.tertiary)
+            Spacer()
+        }
+        .padding(.horizontal, 8)
+        .padding(.top, 6)
+        .padding(.bottom, 2)
+
+        ForEach(section.items) { cand in
+            candidateRow(cand, showBrandInline: false, showReasonBadge: false)
+        }
+    }
+
+    @ViewBuilder
+    private func flatCandidateList(_ list: [GearMergeCandidate]) -> some View {
+        let activeList = list.filter { $0.item.status.searchPriority < 2 }
+        let inactiveList = list.filter { $0.item.status.searchPriority >= 2 }
+
+        ForEach(activeList) { cand in
+            candidateRow(cand, showBrandInline: true, showReasonBadge: false)
+        }
+
+        if !inactiveList.isEmpty {
+            if !activeList.isEmpty {
+                Divider()
+                    .padding(.vertical, 6)
+            }
+            Text(
+                source.category == .blade
+                    ? L10n.t("无库存", "Out of Stock")
+                    : L10n.t("已出 / 停用", "Sold / Inactive")
+            )
+            .font(.system(size: 11.5, weight: .semibold))
+            .foregroundStyle(.tertiary)
+            .padding(.horizontal, 8)
+            .padding(.top, 2)
+
+            ForEach(inactiveList) { cand in
+                candidateRow(cand, showBrandInline: true, showReasonBadge: false)
+            }
+        }
+    }
+
+    private func candidateRow(
+        _ cand: GearMergeCandidate,
+        showBrandInline: Bool,
+        showReasonBadge: Bool
+    ) -> some View {
+        let item = cand.item
+        let isSelected = selectedTargetID == item.id
+        let isHovered = hoveredID == item.id
+        let primaryText: String = {
+            if showBrandInline {
+                return item.canonicalDisplayName
+            }
+            let m = item.model.trimmingCharacters(in: .whitespacesAndNewlines)
+            return m.isEmpty ? item.name : m
+        }()
+        let specs = GearSpecFormatter.specTags(for: item)
+        let subtitleParts: [String] = {
+            var parts: [String] = []
+            if showReasonBadge, let reason = cand.recommendationReason {
+                parts.append(reason.badgeText)
+            }
+            if sortMode == .recent, !item.lastUsedDate.isEmpty {
+                parts.append(item.lastUsedDate)
+            } else if sortMode == .specType {
+                parts.append(GearOrdering.specTypeKey(for: item).label)
+            }
+            if !specs.isEmpty {
+                parts.append(specs.prefix(3).joined(separator: " · "))
+            }
+            return parts
+        }()
+
+        return Button {
+            selectedTargetID = item.id
+            isPresented = false
+        } label: {
+            HStack(spacing: 9) {
+                BrandAvatarView(brand: item.brand, size: 22, maxWidth: 30, category: item.category)
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(primaryText)
+                        .font(.system(size: 13.5, weight: isSelected ? .semibold : .medium))
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+
+                    if !subtitleParts.isEmpty {
+                        Text(subtitleParts.joined(separator: " · "))
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(showReasonBadge && cand.recommendationReason != nil ? ShaveTheme.accent.opacity(0.85) : .secondary)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+
+                if let conflict = cand.conflictReason {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(ShaveTheme.amber)
+                        .help(conflict)
+                }
+
+                if !item.status.isDefaultNormal {
+                    TagPill(text: item.status.displayName, color: ShaveTheme.statusColor(for: item.status))
+                        .fixedSize()
+                }
+
+                Text(L10n.t("\(item.count) 次", "\(item.count)"))
+                    .font(.system(size: 12, weight: .medium, design: .monospaced))
+                    .foregroundStyle(.secondary)
+                    .fixedSize()
+
+                if isSelected {
+                    Image(systemName: "checkmark")
+                        .font(.system(size: 11.5, weight: .bold))
+                        .foregroundStyle(ShaveTheme.accent)
+                }
+            }
+            .opacity(item.status.searchPriority >= 2 ? 0.72 : 1.0)
+            .padding(.horizontal, 9)
+            .padding(.vertical, 7)
+            .background(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .fill(
+                        isSelected
+                            ? ShaveTheme.accentSoft
+                            : (isHovered ? ShaveTheme.subtleSurface(scheme) : Color.clear)
+                    )
+            )
+            .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering in
+            if hovering {
+                hoveredID = item.id
+            } else if hoveredID == item.id {
+                hoveredID = nil
+            }
+        }
     }
 }

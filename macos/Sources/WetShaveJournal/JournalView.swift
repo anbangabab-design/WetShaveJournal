@@ -758,6 +758,7 @@ private struct GearMiniTile: View {
             .font(.system(size: 13, weight: .semibold))
             .foregroundStyle(.secondary)
             .fixedSize()
+            .allowsHitTesting(false)
     }
 
     @ViewBuilder
@@ -773,6 +774,7 @@ private struct GearMiniTile: View {
                 color: ShaveTheme.accent
             )
             .fixedSize()
+            .allowsHitTesting(false)
         }
         if let ordinal {
             let pillText = category == .blade
@@ -789,6 +791,7 @@ private struct GearMiniTile: View {
                         neutral: !isHoveringCount && !showsUsageHistory
                     )
                     .fixedSize()
+                    .contentShape(Capsule())
                 }
                 .buttonStyle(.plain)
                 .onHover { isHoveringCount = $0 }
@@ -819,6 +822,7 @@ private struct GearMiniTile: View {
             } else {
                 TagPill(text: pillText, neutral: true)
                     .fixedSize()
+                    .allowsHitTesting(false)
             }
         }
     }
@@ -839,6 +843,8 @@ private struct GearMiniTile: View {
             ? (ov.bladeType ?? GearKnowledgeBase.inferBladeType(from: ov.name))
             : nil
 
+        // 热区彻底隔离：卡片点击按钮置于 .background 兄弟层，前景静态内容禁用 hit-testing 透传点击，
+        // 仅次数胶囊 Button 在前景独立响应，彻底消除嵌套手势误触。
         VStack(alignment: .leading, spacing: 9) {
             if singleBladeUse != nil && isNarrowTile {
                 VStack(alignment: .leading, spacing: 5) {
@@ -888,6 +894,7 @@ private struct GearMiniTile: View {
                     size: silhouetteSize
                 )
             }
+            .allowsHitTesting(false)
 
             if !specTags.isEmpty || knotSize?.isEmpty == false {
                 FlowLayout(spacing: 5, lineSpacing: 5) {
@@ -898,14 +905,32 @@ private struct GearMiniTile: View {
                         TagPill(text: tag, neutral: true)
                     }
                 }
+                .allowsHitTesting(false)
             }
         }
         .padding(16)
         .frame(maxWidth: .infinity, minHeight: 102, maxHeight: .infinity, alignment: .topLeading)
-        .background(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .fill(ShaveTheme.subtleSurface(scheme))
-        )
+        .background {
+            ZStack {
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .fill(ShaveTheme.subtleSurface(scheme))
+                if let item = catalogItem {
+                    Button {
+                        guard !showsUsageHistory, !isHoveringCount else { return }
+                        onInspectGear(item)
+                    } label: {
+                        Color.clear
+                            .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(ov.canonicalDisplayName)
+                    .help(L10n.t("\(ov.canonicalDisplayName)（点击查看装备详情）", "\(ov.canonicalDisplayName) (Click to view gear details)"))
+                } else {
+                    Color.clear
+                        .help(ov.canonicalDisplayName)
+                }
+            }
+        }
         .overlay(
             RoundedRectangle(cornerRadius: 12, style: .continuous)
                 .stroke(
@@ -915,18 +940,12 @@ private struct GearMiniTile: View {
                 .allowsHitTesting(false)
         )
         .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .onHover { isHoveringCard = $0 }
-        .onTapGesture {
-            if let item = catalogItem {
-                onInspectGear(item)
+        .onHover { hovering in
+            isHoveringCard = hovering
+            if !hovering {
+                isHoveringCount = false
             }
         }
-        .help(
-            catalogItem != nil
-                ? L10n.t("\(ov.canonicalDisplayName)（点击查看装备详情）", "\(ov.canonicalDisplayName) (Click to view gear details)")
-                : ov.canonicalDisplayName
-        )
     }
 }
 

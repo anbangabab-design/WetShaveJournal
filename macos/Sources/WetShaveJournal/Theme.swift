@@ -174,6 +174,55 @@ struct SectionCard<Content: View>: View {
     }
 }
 
+/// 统一下拉菜单胶囊标签（支持卡片内轻量表面与工具栏原生 Liquid Glass 质感）
+struct DropdownPillLabel: View {
+    @Environment(\.colorScheme) private var scheme
+    let title: String
+    var systemImage: String? = nil
+    var active: Bool = false
+    var useGlass: Bool = false
+    var maxWidth: CGFloat? = nil
+
+    private var labelRow: some View {
+        HStack(spacing: 5) {
+            if let systemImage {
+                Image(systemName: systemImage)
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .foregroundStyle(active ? ShaveTheme.accent : .secondary)
+            }
+            Text(title)
+                .font(.system(size: 13, weight: active ? .semibold : .medium))
+                .lineLimit(1)
+                .truncationMode(.tail)
+                .frame(maxWidth: maxWidth, alignment: .leading)
+            Image(systemName: "chevron.down")
+                .font(.system(size: 10, weight: .semibold))
+                .foregroundStyle(active ? ShaveTheme.accent : .secondary)
+        }
+        .padding(.horizontal, 10.5)
+        .padding(.vertical, 6)
+        .foregroundStyle(active ? ShaveTheme.accent : .primary)
+        .contentShape(Capsule())
+    }
+
+    var body: some View {
+        if useGlass {
+            labelRow
+                .background(
+                    Capsule()
+                        .fill(active ? ShaveTheme.accentSoft : Color.clear)
+                )
+                .glassEffect(.regular, in: Capsule())
+        } else {
+            labelRow
+                .background(
+                    Capsule()
+                        .fill(active ? ShaveTheme.accentSoft : ShaveTheme.subtleSurface(scheme))
+                )
+        }
+    }
+}
+
 /// 原生自动换行流式布局
 struct FlowLayout: Layout {
     var spacing: CGFloat = 6

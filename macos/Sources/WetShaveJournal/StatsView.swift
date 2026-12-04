@@ -26,6 +26,7 @@ struct StatsView: View {
     // 第四行：搭配与刀片寿命状态
     @State private var comboFilter: ComboRankMode = .best
     @State private var selectedComboRazorIdentity: GearIdentity? = nil
+    @State private var comboRazorSortMode: ComboRazorSortMode = .uses
     @State private var expandAllCombos: Bool = false
     @State private var bladeSortMode: BladeSortMode = .avgLongevity
     @State private var expandAllBlades: Bool = false
@@ -509,14 +510,13 @@ struct StatsView: View {
 
     // MARK: - 第四行搭配与刀片寿命数据
 
-    private var availableComboRazors: [(identity: GearIdentity, label: String)] {
-        var seen: [GearIdentity: String] = [:]
-        for stat in snapshot.comboStats {
-            if seen[stat.razorIdentity] == nil {
-                seen[stat.razorIdentity] = stat.razorDisplayName
-            }
-        }
-        return seen.map { ($0.key, $0.value) }.sorted { $0.label < $1.label }
+    private var comboRazorMenuModel: ComboRazorMenuModel {
+        ComboRazorMenuBuilder.build(
+            comboStats: snapshot.comboStats,
+            razorComfortStats: snapshot.razorComfortStats,
+            catalog: store.catalogSnapshot,
+            sortMode: comboRazorSortMode
+        )
     }
 
     private var filteredComboRanking: [RazorBladeComboStat] {
@@ -1399,21 +1399,70 @@ struct StatsView: View {
     }
 
     private var comboControls: some View {
-        HStack(spacing: 8) {
+        let menuModel = comboRazorMenuModel
+        let currentName = menuModel.allOptions.first(where: { $0.identity == selectedComboRazorIdentity })?.fullLabel
+            ?? L10n.t("全部剃须刀", "All Razors")
+
+        return HStack(spacing: 8) {
             Menu {
-                Button(L10n.t("全部剃须刀", "All Razors")) {
+                Button {
                     selectedComboRazorIdentity = nil
+                } label: {
+                    if selectedComboRazorIdentity == nil {
+                        Label(L10n.t("全部剃须刀", "All Razors"), systemImage: "checkmark")
+                    } else {
+                        Text(L10n.t("全部剃须刀", "All Razors"))
+                    }
                 }
+
                 Divider()
-                ForEach(availableComboRazors, id: \.identity) { item in
-                    Button(item.label) {
-                        selectedComboRazorIdentity = item.identity
+
+                if !menuModel.recentTop5.isEmpty {
+                    Section(L10n.t("最近用过", "Recently Used")) {
+                        ForEach(menuModel.recentTop5) { opt in
+                            comboRazorMenuItem(opt, includeBrand: true, includeMetricHint: false)
+                        }
+                    }
+                }
+
+                Menu {
+                    ForEach(ComboRazorSortMode.allCases) { mode in
+                        Button {
+                            comboRazorSortMode = mode
+                        } label: {
+                            if comboRazorSortMode == mode {
+                                Label(mode.label, systemImage: "checkmark")
+                            } else {
+                                Text(mode.label)
+                            }
+                        }
+                    }
+                } label: {
+                    Label(
+                        L10n.t("排序：\(comboRazorSortMode.label)", "Sort: \(comboRazorSortMode.label)"),
+                        systemImage: "arrow.up.arrow.down"
+                    )
+                }
+
+                Divider()
+
+                ForEach(menuModel.activeBrandGroups) { group in
+                    comboRazorBrandMenuEntry(group)
+                }
+
+                if !menuModel.inactiveBrandGroups.isEmpty {
+                    Section(L10n.t("已出 / 停用", "Sold / Inactive")) {
+                        ForEach(menuModel.inactiveBrandGroups) { group in
+                            comboRazorBrandMenuEntry(group)
+                        }
                     }
                 }
             } label: {
-                let currentName = availableComboRazors.first(where: { $0.identity == selectedComboRazorIdentity })?.label
-                    ?? L10n.t("全部剃须刀", "All Razors")
-                DropdownPillLabel(title: currentName, maxWidth: 130)
+                DropdownPillLabel(
+                    title: currentName,
+                    active: selectedComboRazorIdentity != nil,
+                    maxWidth: 145
+                )
             }
             .menuStyle(.borderlessButton)
             .fixedSize()
@@ -1427,6 +1476,84 @@ struct StatsView: View {
             .labelsHidden()
             .frame(maxWidth: 235)
         }
+    }
+
+    @ViewBuilder
+    private func comboRazorBrandMenuEntry(_ group: ComboRazorBrandGroup) -> some View {
+        if group.options.count == 1, let only = group.options.first {
+            comboRazorMenuItem(only, includeBrand: true, includeMetricHint: true)
+        } else {
+            let activeOptions = group.options.filter { !$0.isInactive }
+            let inactiveOptions = group.options.filter(\.isInactive)
+            let containsSelected = group.options.contains { $0.identity == selectedComboRazorIdentity }
+            let brandTitle = "\(L10n.brandDisplay(group.brand)) (\(group.options.count))"
+
+            Menu {
+                ForEach(activeOptions) { opt in
+                    comboRazorMenuItem(opt, includeBrand: false, includeMetricHint: true)
+                }
+                if !activeOptions.isEmpty && !inactiveOptions.isEmpty {
+                    Divider()
+                }
+                ForEach(inactiveOptions) { opt in
+                    comboRazorMenuItem(opt, includeBrand: false, includeMetricHint: true)
+                }
+            } label: {
+                if containsSelected {
+                    Label(brandTitle, systemImage: "checkmark")
+                } else {
+                    Text(brandTitle)
+                }
+            }
+        }
+    }
+
+    private func comboRazorMenuItem(
+        _ option: ComboRazorOption,
+        includeBrand: Bool,
+        includeMetricHint: Bool
+    ) -> some View {
+        let title = comboRazorItemLabel(option, includeBrand: includeBrand, includeMetricHint: includeMetricHint)
+        return Button {
+            selectedComboRazorIdentity = option.identity
+        } label: {
+            if selectedComboRazorIdentity == option.identity {
+                Label(title, systemImage: "checkmark")
+            } else {
+                Text(title)
+            }
+        }
+    }
+
+    private func comboRazorItemLabel(
+        _ option: ComboRazorOption,
+        includeBrand: Bool,
+        includeMetricHint: Bool
+    ) -> String {
+        let base = includeBrand ? option.fullLabel : option.modelLabel
+        var text = "\(base) (\(option.comboUses))"
+        if includeMetricHint {
+            switch comboRazorSortMode {
+            case .painlessRate:
+                if let rate = option.painlessRate {
+                    text += " · \(Int((rate * 100).rounded()))%"
+                }
+            case .bbsRate:
+                if let rate = option.bbsRate {
+                    text += " · BBS \(Int((rate * 100).rounded()))%"
+                }
+            case .razorType:
+                if let rt = option.razorType {
+                    text += " · \(rt.shortLabel)"
+                }
+            case .uses, .recent, .nameAZ:
+                break
+            }
+        }
+        if !option.status.isDefaultNormal {
+            text += " · \(option.status.displayName)"
+        }
+        return text
     }
 
     private var bladeLongevityHeaderLeft: some View {
@@ -1526,30 +1653,6 @@ struct StatsView: View {
         case .habitComfort:
             return ShaveTheme.forest
         }
-    }
-}
-
-private struct DropdownPillLabel: View {
-    @Environment(\.colorScheme) private var scheme
-    let title: String
-    var maxWidth: CGFloat? = nil
-
-    var body: some View {
-        HStack(spacing: 4) {
-            Text(title)
-                .font(.system(size: 13, weight: .medium))
-                .lineLimit(1)
-                .truncationMode(.tail)
-                .frame(maxWidth: maxWidth, alignment: .leading)
-            Image(systemName: "chevron.down")
-                .font(.system(size: 10.5, weight: .semibold))
-                .foregroundStyle(.secondary)
-        }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 5.5)
-        .background(Capsule().fill(ShaveTheme.subtleSurface(scheme)))
-        .foregroundStyle(.primary)
-        .contentShape(Capsule())
     }
 }
 

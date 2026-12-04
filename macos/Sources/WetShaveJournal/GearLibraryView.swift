@@ -22,6 +22,8 @@ struct GearLibraryView: View {
 
     @State private var selectedCategory: GearCategory = .razor
     @State private var viewMode: GearViewMode = .single
+    @State private var sortMode: GearSortMode = .usageCount
+    @State private var prioritizeActive: Bool = true
     @State private var searchText: String = ""
     @State private var onlyPending: Bool = false
 
@@ -122,8 +124,86 @@ struct GearLibraryView: View {
         }
     }
 
+    private var sortedItems: [GearItem] {
+        GearOrdering.sortItems(filteredItems, by: sortMode, prioritizeActive: prioritizeActive)
+    }
+
     private var groupedByBrand: [BrandGroup] {
-        store.brandGroups(for: filteredItems)
+        GearOrdering.brandGroups(for: filteredItems, by: sortMode, prioritizeActive: prioritizeActive)
+    }
+
+    private var singleViewTypeSections: [GearTypeSection]? {
+        guard viewMode == .single, sortMode == .specType else { return nil }
+        return GearOrdering.typeSections(
+            for: filteredItems,
+            category: selectedCategory,
+            prioritizeActive: prioritizeActive
+        )
+    }
+
+    private var sortMenu: some View {
+        let activeFirstTitle = selectedCategory == .blade
+            ? L10n.t("有库存优先（无库存沉底）", "In Stock First (Out of Stock Last)")
+            : L10n.t("在用优先（已出沉底）", "Active First (Sold Last)")
+
+        return Menu {
+            ForEach(GearSortMode.allCases) { mode in
+                Button {
+                    sortMode = mode
+                } label: {
+                    if sortMode == mode {
+                        Label(mode.label, systemImage: "checkmark")
+                    } else {
+                        Text(mode.label)
+                    }
+                }
+            }
+
+            Divider()
+
+            Button {
+                prioritizeActive.toggle()
+            } label: {
+                if prioritizeActive {
+                    Label(activeFirstTitle, systemImage: "checkmark")
+                } else {
+                    Text(activeFirstTitle)
+                }
+            }
+        } label: {
+            DropdownPillLabel(
+                title: sortMode.label,
+                systemImage: "arrow.up.arrow.down",
+                active: sortMode != .usageCount || !prioritizeActive,
+                useGlass: true
+            )
+        }
+        .menuStyle(.borderlessButton)
+        .fixedSize()
+        .help(
+            L10n.t(
+                "排序：\(sortMode.label) · \(prioritizeActive ? "在用优先" : "不区分状态")",
+                "Sort: \(sortMode.label) · \(prioritizeActive ? "Active First" : "All Statuses")"
+            )
+        )
+    }
+
+    private func gearCardCell(for item: GearItem) -> some View {
+        GearCardView(item: item, onEdit: { editingItem = item }, onOpenJournalEntry: onOpenJournalEntry)
+            .contextMenu {
+                Button {
+                    editingItem = item
+                } label: {
+                    Label(L10n.t("编辑器材", "Edit Gear"), systemImage: "pencil")
+                }
+                Divider()
+                Button(role: .destructive) {
+                    itemToDelete = item
+                } label: {
+                    Label(L10n.t("删除器材", "Delete Gear"), systemImage: "trash")
+                }
+                .disabled(store.isReadOnlyProtected)
+            }
     }
 
     var body: some View {
@@ -362,6 +442,8 @@ struct GearLibraryView: View {
 
                     Spacer(minLength: 4)
 
+                    sortMenu
+
                     if !store.database.pending.isEmpty {
                         Button {
                             Task { await store.recognizeAllPending() }
@@ -402,30 +484,38 @@ struct GearLibraryView: View {
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if viewMode == .single {
+                let gridColumns = [GridItem(.adaptive(minimum: 164, maximum: 188), spacing: 12)]
                 ScrollView {
-                    LazyVGrid(
-                        columns: [GridItem(.adaptive(minimum: 164, maximum: 188), spacing: 12)],
-                        spacing: 12
-                    ) {
-                        ForEach(filteredItems) { item in
-                            GearCardView(item: item, onEdit: { editingItem = item }, onOpenJournalEntry: onOpenJournalEntry)
-                                .contextMenu {
-                                    Button {
-                                        editingItem = item
-                                    } label: {
-                                        Label(L10n.t("编辑器材", "Edit Gear"), systemImage: "pencil")
+                    if let typeSections = singleViewTypeSections {
+                        LazyVStack(alignment: .leading, spacing: 20) {
+                            ForEach(typeSections) { section in
+                                VStack(alignment: .leading, spacing: 12) {
+                                    HStack(spacing: 8) {
+                                        Text(section.title)
+                                            .font(.system(size: 15.5, weight: .semibold))
+                                            .foregroundStyle(.primary)
+                                        TagPill(text: "\(section.items.count)", neutral: true)
+                                            .fixedSize()
+                                        Spacer(minLength: 0)
                                     }
-                                    Divider()
-                                    Button(role: .destructive) {
-                                        itemToDelete = item
-                                    } label: {
-                                        Label(L10n.t("删除器材", "Delete Gear"), systemImage: "trash")
+
+                                    LazyVGrid(columns: gridColumns, spacing: 12) {
+                                        ForEach(section.items) { item in
+                                            gearCardCell(for: item)
+                                        }
                                     }
-                                    .disabled(store.isReadOnlyProtected)
                                 }
+                            }
                         }
+                        .padding(20)
+                    } else {
+                        LazyVGrid(columns: gridColumns, spacing: 12) {
+                            ForEach(sortedItems) { item in
+                                gearCardCell(for: item)
+                            }
+                        }
+                        .padding(20)
                     }
-                    .padding(20)
                 }
             } else {
                 ScrollView {
