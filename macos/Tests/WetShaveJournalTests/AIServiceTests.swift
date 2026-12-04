@@ -129,7 +129,7 @@ final class AIServiceTests: XCTestCase {
                 razorType: .de,
                 isAdjustable: false,
                 isSlant: false,
-                material: manual ? "钛合金" : nil,
+                material: manual ? "钛合金" : (id == "r1" ? "黄铜" : nil),
                 plateType: nil,
                 gapOrSpec: nil,
                 bladeType: nil,
@@ -177,7 +177,7 @@ final class AIServiceTests: XCTestCase {
               "reason": "duplicate status conflict"
             }
           ],
-          "merges": []
+          "merges": [{"sourceId":"r1","targetId":"r2","reason":"similar name"}]
         }
         """
 
@@ -190,6 +190,12 @@ final class AIServiceTests: XCTestCase {
         let svc = WebGearRecognizer(transport: transport, enableFreeCommunityFallback: false)
         let report = try await svc.auditGearItems(items: items, aiConfig: makeConfig(googleSearch: false))
 
+        XCTAssertEqual(report.details.first(where: { $0.kind == .undetermined })?.item.id, "r3")
+        let conflict = try XCTUnwrap(report.details.first(where: { $0.kind == .mergeConflict }))
+        XCTAssertEqual(conflict.item.id, "r1")
+        XCTAssertEqual(conflict.target?.id, "r2")
+        XCTAssertFalse(conflict.reason.isEmpty)
+        XCTAssertEqual(report.skippedCount, 1)
         XCTAssertEqual(report.plannedCount, 5)
         // 仅 r1 (unchanged) + r2 (suggestedUpdate) 计入 verifiedCount
         XCTAssertEqual(report.verifiedCount, 2)

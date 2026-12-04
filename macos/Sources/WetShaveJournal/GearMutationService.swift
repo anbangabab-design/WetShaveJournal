@@ -44,6 +44,26 @@ enum GearMutationService {
         }
     }
 
+    private static func changePhotos(in db: inout JournalDatabase, _ transform: (inout PhotoAttachments) -> Void) {
+        guard var photos = db.photoAttachments, !db.history.isEmpty else { return }
+        let before = photos.gearGroups
+        transform(&photos)
+        let changes = before.keys.sorted().compactMap { id -> PhotoGroupChange? in
+            guard let old = before[id], let new = photos.gearGroups[id], old != new else { return nil }
+            return PhotoGroupChange(id: id, before: old, after: new)
+        }
+        guard !changes.isEmpty else { return }
+        db.photoAttachments = photos
+        let idx = db.history.count - 1
+        var accumulated = db.history[idx].photoChanges ?? []
+        for change in changes {
+            if let prior = accumulated.firstIndex(where: { $0.id == change.id }) {
+                accumulated[prior].after = change.after
+            } else { accumulated.append(change) }
+        }
+        db.history[idx].photoChanges = accumulated
+    }
+
     static func planUpdateGearItem(
         rawKeys: [String],
         category: GearCategory,
@@ -89,6 +109,12 @@ enum GearMutationService {
             }
         }
 
+        let aliases = candidate.overrides[canonicalDisplayKey]?.fingerprint == normalizedOverride.fingerprint ? [canonicalDisplayKey] : []
+        changePhotos(in: &candidate) { photos in
+            let ids = photos.groupIDs(category: category, keys: targetKeys)
+            guard ids.count == 1, let existing = photos.gearGroups[ids[0]] else { return }
+            photos.rebind(category: category, oldKeys: targetKeys, keys: existing.binding.rawKeys + targetKeys + [newNormKey] + aliases)
+        }
         return GearMutationPlan(
             database: candidate,
             shouldBackup: false,
@@ -131,6 +157,17 @@ enum GearMutationService {
         into target: GearItem,
         candidate: inout JournalDatabase
     ) {
+        changePhotos(in: &candidate) { photos in
+            let from = photos.groupIDs(category: source.category, keys: source.rawKeys)
+            let to = photos.groupIDs(category: target.category, keys: target.rawKeys)
+            guard from.count <= 1, to.count <= 1 else { return }
+            let keys = source.rawKeys + target.rawKeys
+            if let src = from.first, let dst = to.first, src != dst {
+                photos.mergeGroups(source: src, target: dst, keys: keys, rev: photos.nextRevision())
+            } else {
+                photos.rebind(category: target.category, oldKeys: keys, keys: keys)
+            }
+        }
         var targetOverride = GearSanitizer.sanitizeOverride(
             GearOverride.from(item: target),
             category: target.category
@@ -152,6 +189,12 @@ enum GearMutationService {
     ) -> GearMutationPlan {
         var candidate = db
         pushHistory(into: &candidate)
+        changePhotos(in: &candidate) { photos in
+            let ids = photos.groupIDs(category: item.category, keys: item.rawKeys)
+            guard ids.count == 1, let existing = photos.gearGroups[ids[0]] else { return }
+            let retained = Set(item.rawKeys + existing.binding.rawKeys + [item.canonicalKey]).subtracting([rawKey])
+            photos.rebind(category: item.category, oldKeys: item.rawKeys, keys: Array(retained))
+        }
         let sample = GearCatalogService.rawEntrySamples(forRawKey: rawKey, category: item.category, in: db)
         let splitName = sample.display.isEmpty ? rawKey : sample.display
         var inferred = GearKnowledgeBase.inferDefaultOverride(rawName: splitName, category: item.category)
@@ -305,6 +348,9 @@ enum GearMutationService {
             entrySnapshots: capturedEntrySnapshots.isEmpty ? nil : capturedEntrySnapshots
         )
 
+        changePhotos(in: &candidate) { photos in
+            photos.rebind(category: item.category, oldKeys: item.rawKeys, keys: item.rawKeys, state: .removed)
+        }
         let toast: String
         if removeFromEntries && affectedEntryCount > 0 {
             toast = L10n.t(
@@ -339,6 +385,7 @@ enum GearMutationService {
         }
 
         let nowISO = SyncTimestamp.nowISO8601()
+        if let changes = snapshot.photoChanges { candidate.photoAttachments?.undo(changes) }
         var stampedOverrides = snapshot.overrides
         for key in stampedOverrides.keys {
             if stampedOverrides[key]?.fingerprint != candidate.overrides[key]?.fingerprint || candidate.overrides[key] == nil {

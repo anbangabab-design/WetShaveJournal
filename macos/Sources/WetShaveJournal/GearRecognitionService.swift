@@ -767,6 +767,7 @@ actor WebGearRecognizer {
         var failures: [GearAuditBatchFailure] = []
         var itemStatuses: [String: GearAuditItemStatus] = [:]
         var verifiedCount = 0
+        var details: [AuditDetail] = []
         var skippedCount = 0
         var unknownOrDuplicateIDCount = 0
         var modelUsed = aiConfig.model
@@ -935,6 +936,7 @@ actor WebGearRecognizer {
 
                 if undeterminedSet.contains(orig.id) {
                     itemStatuses[orig.id] = .undetermined
+                    details.append(.uncertain(orig))
                     undeterminedItems.append(orig)
                     continue
                 }
@@ -952,6 +954,7 @@ actor WebGearRecognizer {
                     } else {
                         if orig.isManuallyConfirmed {
                             itemStatuses[orig.id] = .skippedManual
+                            details.append(AuditDetail(kind: .manualProtection, item: orig, reason: L10n.t("已人工确认，保留现有资料", "Protected by manual confirmation.")))
                             skippedCount += 1
                         } else {
                             itemStatuses[orig.id] = .unchanged
@@ -981,8 +984,12 @@ actor WebGearRecognizer {
                     unknownOrDuplicateIDCount += 1
                     continue
                 }
-                if GearMergeGuard.conflictReason(source: src, target: dst) != nil {
-                    skippedCount += 1
+                if let reason = GearMergeGuard.conflictReason(source: src, target: dst) {
+                    let detail = AuditDetail(kind: .mergeConflict, item: src, target: dst, reason: reason)
+                    if !details.contains(where: { $0.id == detail.id }) {
+                        details.append(detail)
+                        skippedCount += 1
+                    }
                     continue
                 }
                 let reason = Self.cleanStr(m.reason) ?? L10n.t("疑似重复条目", "Suspected duplicate")
@@ -1002,6 +1009,7 @@ actor WebGearRecognizer {
         }
 
         return GearAuditReport(
+            details: details,
             updates: allUpdates,
             merges: allMerges,
             modelUsed: modelUsed,

@@ -1,6 +1,7 @@
 import Foundation
 
 enum JournalPersistenceError: LocalizedError {
+    case staleSnapshot
     case readOnlyProtected
     case cloudDirectoryUnavailable(String)
     case backupFailed(Error)
@@ -9,6 +10,8 @@ enum JournalPersistenceError: LocalizedError {
 
     var errorDescription: String? {
         switch self {
+        case .staleSnapshot:
+            return L10n.t("数据已同步刷新，请检查后重试本次修改", "The journal has changed. Review the refreshed data and retry.")
         case .readOnlyProtected:
             return L10n.t(
                 "当前处于只读保护状态，已阻止写入以保护原 journal.json",
@@ -40,6 +43,11 @@ enum JournalPersistenceError: LocalizedError {
 
 /// 负责 journal.json 的磁盘读写、原子写入、独立校验备份与备份保留策略（支持本机与 Google Drive 云盘目录）
 final class JournalRepository {
+    // One transaction spans read, merge, backup and replace on both the store and sync paths.
+    static let writeCoordinator = NSRecursiveLock()
+    private var observedFile: Data?
+    private var hasObservedFile = false
+
     static let dataDirectoryDefaultsKey = "WetShaveJournal.DataDirectoryPath"
 
     let dataDirectoryURL: URL
@@ -131,6 +139,8 @@ final class JournalRepository {
 
     /// 读取并解码 journal.json；若文件尚未创建返回 nil；若损坏/云盘未挂载抛出错误供上层进入只读保护
     func load() throws -> JournalDatabase? {
+        Self.writeCoordinator.lock()
+        defer { Self.writeCoordinator.unlock() }
         let fm = FileManager.default
         if requireMountedCloudRoot && !fm.fileExists(atPath: dataDirectoryURL.path) {
             throw JournalPersistenceError.cloudDirectoryUnavailable(dataDirectoryURL.path)
@@ -138,10 +148,14 @@ final class JournalRepository {
         try fm.createDirectory(at: dataDirectoryURL, withIntermediateDirectories: true)
         try fm.createDirectory(at: backupsDirectoryURL, withIntermediateDirectories: true)
         guard fm.fileExists(atPath: journalFileURL.path) else {
+            observedFile = nil
+            hasObservedFile = true
             return nil
         }
         let data = try Data(contentsOf: journalFileURL)
         var decoded = try JSONDecoder().decode(JournalDatabase.self, from: data)
+        observedFile = data
+        hasObservedFile = true
         decoded.entries.sort(by: JournalEntry.timelineOrder)
         return decoded
     }
@@ -174,6 +188,8 @@ final class JournalRepository {
 
     /// 原子持久化数据库；高风险操作可要求先创建并回读校验独立备份，同时无损保留磁盘上可能存在的未知顶层扩展字段
     func persist(_ candidate: JournalDatabase, createBackup: Bool, isReadOnlyProtected: Bool) throws {
+        Self.writeCoordinator.lock()
+        defer { Self.writeCoordinator.unlock() }
         guard !isReadOnlyProtected else {
             throw JournalPersistenceError.readOnlyProtected
         }
@@ -186,6 +202,10 @@ final class JournalRepository {
             throw JournalPersistenceError.writeFailed(error)
         }
 
+        if hasObservedFile {
+            let current = fm.fileExists(atPath: journalFileURL.path) ? try Data(contentsOf: journalFileURL) : nil
+            guard current == observedFile else { throw JournalPersistenceError.staleSnapshot }
+        }
         if createBackup {
             try createVerifiedBackup(fallbackDatabase: candidate)
         }
@@ -212,6 +232,8 @@ final class JournalRepository {
             }
 
             try Self.atomicWriteData(data, to: journalFileURL)
+            observedFile = data
+            hasObservedFile = true
         } catch {
             throw JournalPersistenceError.writeFailed(error)
         }

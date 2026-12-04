@@ -34,6 +34,10 @@ struct AIHealthCheckSheet: View {
     @State private var verifiedCount: Int = 0
     @State private var undeterminedItems: [GearItem] = []
     @State private var failedItems: [GearItem] = []
+    private enum DetailFilter { case skipped, uncertain }
+    @State private var detailFilter: DetailFilter?
+    @State private var details: [AuditDetail] = []
+    @State private var editingItem: GearItem?
     @State private var skippedCount: Int = 0
     @State private var unknownOrDuplicateIDCount: Int = 0
     @State private var liveUndeterminedCount: Int = 0
@@ -174,18 +178,22 @@ struct AIHealthCheckSheet: View {
 
                 if hasCompleted || isAuditing {
                     let displayedFailed = isAuditing ? liveFailedCount : failedItems.count
-                    let displayedUndetermined = isAuditing ? liveUndeterminedCount : undeterminedItems.count
+                    let displayedUndetermined = isAuditing ? liveUndeterminedCount : details.filter { $0.kind == .undetermined }.count
                     HStack(spacing: 8) {
                         TagPill(text: L10n.t("计划 \(plannedCount)", "Planned \(plannedCount)"), neutral: true)
                         TagPill(text: L10n.t("已核查 \(verifiedCount)", "Verified \(verifiedCount)"), color: ShaveTheme.forest)
                         if displayedUndetermined > 0 {
-                            TagPill(text: L10n.t("无法判断 \(displayedUndetermined)", "Uncertain \(displayedUndetermined)"), color: ShaveTheme.amber)
+                            Button { detailFilter = detailFilter == .uncertain ? nil : .uncertain } label: {
+                                TagPill(text: L10n.t("无法判断 \(displayedUndetermined)", "Uncertain \(displayedUndetermined)"), color: ShaveTheme.amber)
+                            }.buttonStyle(.plain).disabled(isAuditing)
                         }
                         TagPill(
                             text: L10n.t("失败 \(displayedFailed)", "Failed \(displayedFailed)"),
                             color: displayedFailed == 0 ? ShaveTheme.slate : ShaveTheme.crimson
                         )
-                        TagPill(text: L10n.t("跳过 \(skippedCount)", "Skipped \(skippedCount)"), color: ShaveTheme.amber)
+                        Button { detailFilter = detailFilter == .skipped ? nil : .skipped } label: {
+                            TagPill(text: L10n.t("跳过 \(skippedCount)", "Skipped \(skippedCount)"), color: ShaveTheme.amber)
+                        }.buttonStyle(.plain).disabled(isAuditing || skippedCount == 0)
                         if unknownOrDuplicateIDCount > 0 {
                             TagPill(text: L10n.t("异常 ID \(unknownOrDuplicateIDCount)", "Bad IDs \(unknownOrDuplicateIDCount)"), color: ShaveTheme.crimson)
                         }
@@ -197,9 +205,7 @@ struct AIHealthCheckSheet: View {
                                 Label(
                                     retryRound >= Self.maxRetryRounds
                                         ? L10n.t("已达重试上限 (\(Self.maxRetryRounds))", "Retry Limit (\(Self.maxRetryRounds))")
-                                        : (!failedItems.isEmpty
-                                            ? L10n.t("仅重试失败项 (\(failedItems.count))", "Retry Failed Only (\(failedItems.count))")
-                                            : L10n.t("重试待确认项 (\(undeterminedItems.count))", "Retry Uncertain (\(undeterminedItems.count))")),
+                                        : retryTitle,
                                     systemImage: "arrow.clockwise"
                                 )
                                 .font(.system(size: 12.5, weight: .semibold))
@@ -252,6 +258,10 @@ struct AIHealthCheckSheet: View {
                         Spacer()
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else if let filter = detailFilter {
+                    detailList(filter)
+                } else if hasCompleted && updates.isEmpty && merges.isEmpty && failedItems.isEmpty && undeterminedItems.isEmpty && skippedCount > 0 {
+                    detailList(.skipped)
                 } else if hasCompleted && updates.isEmpty && merges.isEmpty && failedItems.isEmpty && undeterminedItems.isEmpty {
                     VStack(spacing: 10) {
                         Spacer()
@@ -270,7 +280,7 @@ struct AIHealthCheckSheet: View {
                         Image(systemName: "exclamationmark.triangle.fill")
                             .font(.system(size: 34))
                             .foregroundStyle(ShaveTheme.amber)
-                        Text(L10n.t("待应用修改已全部处理，仍有未完成核验项（失败 \(failedItems.count)、无法判断 \(undeterminedItems.count)），可直接点击上方「仅重试失败项」", "No pending diffs left, but \(failedItems.count) failed and \(undeterminedItems.count) uncertain item(s) remain. Click Retry above to continue."))
+                        Text(retryRound >= Self.maxRetryRounds ? L10n.t("已达重试上限", "Retry limit reached") : retryTitle)
                             .font(.system(size: 14))
                             .foregroundStyle(.secondary)
                             .multilineTextAlignment(.center)
@@ -417,6 +427,7 @@ struct AIHealthCheckSheet: View {
             .padding(.vertical, 16)
         }
         .frame(width: 760, height: 670)
+        .sheet(item: $editingItem) { item in GearEditorSheet(item: item, defaultCategory: item.category).environmentObject(store) }
         .onAppear {
             restoreSessionIfNeeded()
         }
@@ -424,6 +435,48 @@ struct AIHealthCheckSheet: View {
     }
 
     // MARK: - 会话持久化与断点续做
+
+    private var retryTitle: String {
+        AuditDetail.retryTitle(failed: failedItems.count, uncertain: undeterminedItems.count)
+    }
+
+    private func resolve(_ item: GearItem) -> GearItem? {
+        let candidates = store.gearItems(for: item.category)
+        if let exact = candidates.first(where: { $0.id == item.id }) { return exact }
+        let matches = candidates.filter { !Set($0.rawKeys).isDisjoint(with: item.rawKeys) }
+        return matches.count == 1 ? matches[0] : nil
+    }
+
+    private func detailList(_ filter: DetailFilter) -> some View {
+        let rows = details.filter { ($0.kind == .undetermined) == (filter == .uncertain) }
+        return VStack(alignment: .leading) {
+            if filter == .uncertain {
+                Button(L10n.t("一键标为待确认", "Mark all for review")) {
+                    let keys = Set(rows.compactMap { resolve($0.item) }.flatMap(\.rawKeys))
+                    guard !keys.isEmpty else { return }
+                    switch store.markPending(keys.sorted(), isPending: true) {
+                    case .failure(let error): errorMessage = error.localizedDescription
+                    case .success: infoBannerMessage = L10n.t("已标记匹配到的器材为待确认", "Matched items marked for review")
+                    }
+                }.disabled(store.isReadOnlyProtected || rows.isEmpty)
+            } else if rows.count < skippedCount {
+                Text(L10n.t("重新体检可查看具体原因", "Run another audit to see specific reasons."))
+            }
+            List(rows) { row in
+                VStack(alignment: .leading) {
+                    HStack {
+                        ForEach([row.item, row.target].compactMap { $0 }) { item in
+                            Button(item.name) {
+                                if let live = resolve(item) { editingItem = live }
+                                else { errorMessage = L10n.t("器材已移除或匹配不唯一", "Item removed or ambiguous") }
+                            }
+                        }
+                    }
+                    Text(row.item.category.displayName + " · " + row.reason).foregroundStyle(.secondary)
+                }
+            }
+        }
+    }
 
     private func restoreSessionIfNeeded() {
         guard !hasLoadedSession else { return }
@@ -435,7 +488,8 @@ struct AIHealthCheckSheet: View {
         modelUsed = session.modelUsed
         plannedCount = session.plannedCount
         verifiedCount = session.verifiedCount
-        skippedCount = session.skippedCount
+        details = session.details ?? session.undeterminedItems.map(AuditDetail.uncertain)
+        skippedCount = max(session.skippedCount, details.filter { $0.kind != .undetermined }.count)
         unknownOrDuplicateIDCount = session.unknownOrDuplicateIDCount
         retryRound = session.retryRound
         updates = session.updates
@@ -452,6 +506,7 @@ struct AIHealthCheckSheet: View {
     private func persistCurrentSession() {
         guard hasCompleted else { return }
         let session = AIHealthCheckSession(
+            details: details,
             savedAt: SyncTimestamp.nowISO8601(),
             scopeRawValue: scope.rawValue,
             category: scope == .currentCategory ? initialCategory : nil,
@@ -485,6 +540,8 @@ struct AIHealthCheckSheet: View {
         batchFailures = []
         plannedCount = 0
         verifiedCount = 0
+        details = []
+        detailFilter = nil
         skippedCount = 0
         unknownOrDuplicateIDCount = 0
         liveUndeterminedCount = 0
@@ -551,6 +608,8 @@ struct AIHealthCheckSheet: View {
         batchFailures = []
         plannedCount = itemsToAudit.count
         verifiedCount = 0
+        details = []
+        detailFilter = nil
         skippedCount = 0
         unknownOrDuplicateIDCount = 0
         liveUndeterminedCount = 0
@@ -579,7 +638,8 @@ struct AIHealthCheckSheet: View {
             verifiedCount = report.verifiedCount
             undeterminedItems = report.undeterminedItems
             failedItems = report.failedItems
-            skippedCount = report.skippedCount
+            details = report.details
+            skippedCount = details.filter { $0.kind != .undetermined }.count
             unknownOrDuplicateIDCount = report.unknownOrDuplicateIDCount
             liveUndeterminedCount = report.undeterminedItems.count
             liveFailedCount = report.failedItems.count
@@ -623,7 +683,10 @@ struct AIHealthCheckSheet: View {
             }
             modelUsed = report.modelUsed
             verifiedCount = baseVerified + report.verifiedCount
-            skippedCount = baseSkipped + report.skippedCount
+            let legacyCount = max(0, baseSkipped - details.filter { $0.kind != .undetermined }.count)
+            if !retryingFailedOnly { details.removeAll { $0.kind == .undetermined } }
+            for detail in report.details where !details.contains(where: { $0.id == detail.id }) { details.append(detail) }
+            skippedCount = legacyCount + details.filter { $0.kind != .undetermined }.count
             unknownOrDuplicateIDCount = baseBadIDs + report.unknownOrDuplicateIDCount
 
             var mergedUndetermined = preservedUndetermined

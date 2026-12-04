@@ -610,6 +610,7 @@ struct GearEntryFieldSnapshot: Codable, Hashable {
 
 /// 器材撤销快照：同时记录 overrides、pending 以及受影响的日记字段快照，100% 向后兼容旧版 history 格式
 struct GearHistorySnapshot: Codable, Hashable {
+    var photoChanges: [PhotoGroupChange]?
     var overrides: [String: GearOverride]
     var pending: [String]?
     var entrySnapshots: [GearEntryFieldSnapshot]?
@@ -627,6 +628,7 @@ struct GearHistorySnapshot: Codable, Hashable {
     enum CodingKeys: String, CodingKey {
         case overrides
         case pending
+        case photoChanges
         case entrySnapshots
     }
 
@@ -636,6 +638,7 @@ struct GearHistorySnapshot: Codable, Hashable {
            let decodedOverrides = try? container.decode([String: GearOverride].self, forKey: .overrides) {
             self.overrides = decodedOverrides
             self.pending = try container.decodeIfPresent([String].self, forKey: .pending)
+            self.photoChanges = try container.decodeIfPresent([PhotoGroupChange].self, forKey: .photoChanges)
             self.entrySnapshots = try container.decodeIfPresent([GearEntryFieldSnapshot].self, forKey: .entrySnapshots)
             return
         }
@@ -649,6 +652,7 @@ struct GearHistorySnapshot: Codable, Hashable {
         var container = encoder.container(keyedBy: CodingKeys.self)
         try container.encode(overrides, forKey: .overrides)
         try container.encodeIfPresent(pending, forKey: .pending)
+        try container.encodeIfPresent(photoChanges, forKey: .photoChanges)
         try container.encodeIfPresent(entrySnapshots, forKey: .entrySnapshots)
     }
 }

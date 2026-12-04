@@ -362,10 +362,11 @@ struct JournalDatabase: Codable {
     static let currentSchemaVersion = 2
     static let knownTopLevelKeys: Set<String> = [
         "schemaVersion", "entries", "duplicates", "skipped", "lastSync",
-        "overrides", "pending", "history", "deletedSourceIDs", "deletedEntryIds"
+        "overrides", "pending", "history", "deletedSourceIDs", "deletedEntryIds", "photoAttachments"
     ]
 
     /// 可选 schema 版本号（旧版 journal.json 缺省时视为 v1，向后兼容 S10）
+    var photoAttachments: PhotoAttachments?
     var schemaVersion: Int?
     var entries: [JournalEntry]
     var duplicates: Int
@@ -404,11 +405,15 @@ struct JournalDatabase: Codable {
     }
 
     enum CodingKeys: String, CodingKey {
-        case schemaVersion, entries, duplicates, skipped, lastSync, overrides, pending, history, deletedSourceIDs, deletedEntryIds
+        case photoAttachments, schemaVersion, entries, duplicates, skipped, lastSync, overrides, pending, history, deletedSourceIDs, deletedEntryIds
     }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
+        photoAttachments = try c.decodeIfPresent(PhotoAttachments.self, forKey: .photoAttachments)
+        if let photos = photoAttachments, photos.version != 1 {
+            throw DecodingError.dataCorruptedError(forKey: .photoAttachments, in: c, debugDescription: "Unsupported photoAttachments version")
+        }
         schemaVersion = try c.decodeIfPresent(Int.self, forKey: .schemaVersion)
         entries = try c.decodeIfPresent([JournalEntry].self, forKey: .entries) ?? []
         duplicates = try c.decodeIfPresent(Int.self, forKey: .duplicates) ?? 0
@@ -424,6 +429,7 @@ struct JournalDatabase: Codable {
     func encode(to encoder: Encoder) throws {
         var c = encoder.container(keyedBy: CodingKeys.self)
         try c.encodeIfPresent(schemaVersion ?? Self.currentSchemaVersion, forKey: .schemaVersion)
+        if let photos = photoAttachments, !photos.isEmpty { try c.encode(photos, forKey: .photoAttachments) }
         try c.encode(entries, forKey: .entries)
         try c.encode(duplicates, forKey: .duplicates)
         try c.encode(skipped, forKey: .skipped)

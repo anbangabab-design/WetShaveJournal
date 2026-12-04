@@ -27,6 +27,7 @@ struct CloudSyncResult: Codable, Equatable, Sendable {
     var localDidChange: Bool = false
     var remoteDidChange: Bool = false
     var errorMessage: String? = nil
+    var photoSyncFailures: Int? = nil
     var logoSyncFailures: Int? = nil
 
     var totalPulledEntries: Int { entriesAdded + entriesUpdated }
@@ -54,6 +55,10 @@ struct CloudSyncResult: Codable, Equatable, Sendable {
         case .upToDate:
             return isEnglish ? "Both devices are up to date" : "双端数据已一致"
         case .partial:
+            if let photos = photoSyncFailures {
+                return isEnglish ? "Sync incomplete: photos (\(photos)), logos (\(logoSyncFailures ?? 0))."
+                    : "同步未完成：照片 \(photos) 项，图标 \(logoSyncFailures ?? 0) 项。"
+            }
             let failures = logoSyncFailures ?? 1
             return isEnglish
                 ? "Journal synced. Brand logo sync incomplete (\(failures) failed)."
@@ -112,6 +117,8 @@ struct CloudSyncResult: Codable, Equatable, Sendable {
 }
 
 struct CloudMergeOutput {
+    var attachmentError: String?
+    var activePhotoHashes: Set<String> = []
     var mergedObject: [String: Any]
     var entriesAdded: Int = 0
     var entriesUpdated: Int = 0
@@ -134,7 +141,7 @@ enum CloudSyncService {
     ]
     private static let coreTopLevelKeys: Set<String> = [
         "schemaVersion", "entries", "duplicates", "skipped", "lastSync",
-        "overrides", "pending", "history", "deletedSourceIDs", "deletedEntryIds"
+        "overrides", "pending", "history", "deletedSourceIDs", "deletedEntryIds", "photoAttachments"
     ]
 
     // MARK: - 顶层入口：执行一次完整的双向同步
@@ -143,6 +150,8 @@ enum CloudSyncService {
         localRepository: JournalRepository,
         cloudSyncDirectory: URL
     ) -> CloudSyncResult {
+        JournalRepository.writeCoordinator.lock()
+        defer { JournalRepository.writeCoordinator.unlock() }
         let nowISO = SyncTimestamp.nowISO8601()
         let fm = FileManager.default
 
@@ -235,9 +244,37 @@ enum CloudSyncService {
             remoteExists: remoteExists
         )
 
+        if let error = merge.attachmentError {
+            return CloudSyncResult(status: .error, syncedAt: nowISO, errorMessage: error)
+        }
+        let localPhotos = PhotoStorageService(dataDirectory: localRepository.dataDirectoryURL)
+        let cloudPhotos = PhotoStorageService(dataDirectory: cloudSyncDirectory)
+        var photoFailures = 0
+        var transfers = 0
+        var mayPublish = true
+        for hash in merge.activePhotoHashes.sorted() {
+            let local = try? localPhotos.verifiedBytes(hash: hash)
+            let remoteOK = cloudPhotos.verifyPhoto(hash: hash)
+            do {
+                if let local, !remoteOK {
+                    try cloudPhotos.storeVerified(local, hash: hash)
+                    guard cloudPhotos.verifyPhoto(hash: hash) else { throw CocoaError(.fileReadCorruptFile) }
+                    transfers += 1
+                } else if local == nil {
+                    try localPhotos.storeVerified(cloudPhotos.verifiedBytes(hash: hash), hash: hash)
+                    guard localPhotos.verifyPhoto(hash: hash) else { throw CocoaError(.fileReadCorruptFile) }
+                    transfers += 1
+                }
+            } catch {
+                photoFailures += 1
+                // Keep remote JSON at its prior generation until every outgoing blob is available.
+                if !remoteOK { mayPublish = false }
+            }
+        }
+
         // 5. 若有任一侧需要写入，先落盘备份再原子替换
         let needWriteLocal = merge.localDidChange || (!localExists && remoteExists)
-        let needWriteRemote = merge.remoteDidChange || !remoteExists
+        let needWriteRemote = (merge.remoteDidChange || !remoteExists) && mayPublish
 
         if needWriteLocal || needWriteRemote {
             merge.mergedObject["lastSync"] = Date().timeIntervalSinceReferenceDate
@@ -297,8 +334,8 @@ enum CloudSyncService {
             cloudSyncDir: cloudSyncDirectory
         )
 
-        let anyChange = needWriteLocal || needWriteRemote || logoSync.pulled > 0 || logoSync.pushed > 0
-        let status: CloudSyncStatus = logoSync.failed > 0 ? .partial : (anyChange ? .synced : .upToDate)
+        let anyChange = transfers > 0 || needWriteLocal || needWriteRemote || logoSync.pulled > 0 || logoSync.pushed > 0
+        let status: CloudSyncStatus = (photoFailures + logoSync.failed) > 0 ? .partial : (anyChange ? .synced : .upToDate)
         return CloudSyncResult(
             status: status,
             syncedAt: nowISO,
@@ -313,6 +350,7 @@ enum CloudSyncService {
             logosPushed: logoSync.pushed,
             localDidChange: needWriteLocal,
             remoteDidChange: needWriteRemote,
+            photoSyncFailures: photoFailures > 0 ? photoFailures : nil,
             logoSyncFailures: logoSync.failed > 0 ? logoSync.failed : nil
         )
     }
@@ -327,6 +365,7 @@ enum CloudSyncService {
         localExists: Bool = true,
         remoteExists: Bool = true
     ) -> CloudMergeOutput {
+        var duplicateIDs: [String: String] = [:]
         var output = CloudMergeOutput(mergedObject: [:])
 
         // 1. 合并 deletedEntryIds（取各 id 较新的删除时间戳）
@@ -420,6 +459,7 @@ enum CloudSyncService {
                     remoteMtimeMs: remoteMtimeMs
                 )
                 let canonicalID = pickCanonicalDuplicateID(matchedLocalID, remoteID)
+                duplicateIDs[canonicalID == matchedLocalID ? remoteID : matchedLocalID] = canonicalID
                 var mergedDup = chosen
                 mergedDup["id"] = canonicalID
                 if canonicalID != matchedLocalID {
@@ -553,6 +593,30 @@ enum CloudSyncService {
         }
         if !mergedDeletedEntries.isEmpty {
             mergedRoot["deletedEntryIds"] = mergedDeletedEntries
+        }
+
+        if local["photoAttachments"] != nil || remote["photoAttachments"] != nil {
+            do {
+                func decode(_ root: [String: Any]) throws -> PhotoAttachments {
+                    guard let object = root["photoAttachments"] else { return PhotoAttachments() }
+                    let value = try JSONDecoder().decode(PhotoAttachments.self, from: JSONSerialization.data(withJSONObject: object, options: .fragmentsAllowed))
+                    guard value.version == 1 else { throw CocoaError(.coderReadCorrupt) }
+                    return value
+                }
+                var photos = try decode(local).merged(with: decode(remote))
+                for (old, new) in duplicateIDs { photos.moveEntry(from: old, to: new) }
+                if !photos.gearGroups.isEmpty {
+                    let db = try JSONDecoder().decode(JournalDatabase.self, from: JSONSerialization.data(withJSONObject: mergedRoot))
+                    photos.reconcile(in: db)
+                }
+                if !photos.isEmpty {
+                    mergedRoot["photoAttachments"] = try JSONSerialization.jsonObject(with: JSONEncoder().encode(photos))
+                }
+                output.activePhotoHashes = photos.activeHashes(entryIDs: Set(mergedEntriesByID.keys))
+            } catch {
+                output.attachmentError = error.localizedDescription
+                return output
+            }
         }
 
         // 保留并双向合并所有未知顶层扩展字段（绝不丢弃任何一端特有字段）

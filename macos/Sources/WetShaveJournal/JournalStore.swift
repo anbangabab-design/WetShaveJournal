@@ -247,7 +247,12 @@ final class JournalStore: ObservableObject {
 
     /// 唯一事务提交入口：先通过仓储原子写入（高风险操作前先创建并校验独立备份），写入成功后才更新内存与刷新缓存版本
     private func commit(_ candidate: JournalDatabase, createBackup: Bool = false, triggerCloudSync: Bool = true) throws {
-        try repository.persist(candidate, createBackup: createBackup, isReadOnlyProtected: isReadOnlyProtected)
+        do {
+            try repository.persist(candidate, createBackup: createBackup, isReadOnlyProtected: isReadOnlyProtected)
+        } catch JournalPersistenceError.staleSnapshot {
+            load()
+            throw JournalPersistenceError.staleSnapshot
+        }
         self.database = candidate
         invalidateDerivedCaches()
         if triggerCloudSync {
@@ -256,7 +261,12 @@ final class JournalStore: ObservableObject {
     }
 
     func save(createBackup: Bool = false) throws {
-        try repository.persist(self.database, createBackup: createBackup, isReadOnlyProtected: isReadOnlyProtected)
+        do {
+            try repository.persist(self.database, createBackup: createBackup, isReadOnlyProtected: isReadOnlyProtected)
+        } catch JournalPersistenceError.staleSnapshot {
+            load()
+            throw JournalPersistenceError.staleSnapshot
+        }
     }
 
     // MARK: - 日记增删改（含 S05 删除墓碑保护与云盘双端删除墓碑）
@@ -321,6 +331,7 @@ final class JournalStore: ObservableObject {
     func deleteEntry(_ entry: JournalEntry) -> Result<Void, Error> {
         var candidate = database
         candidate.entries.removeAll { $0.id == entry.id }
+        candidate.photoAttachments?.removeEntryPhotos(entry.id)
 
         // S05：对非本地创建的导入记录（来源备忘录）记录最小 tombstone，防止下次正常同步复活
         let isImportedNote = !entry.id.hasPrefix("local-")

@@ -382,7 +382,26 @@ struct GearAuditBatchFailure: Identifiable, Hashable, Codable {
 }
 
 /// AI 体检会话轻量持久化模型（存储于数据目录 ai_health_check_session.json，支持关闭弹窗或重启后断点续做）
+struct AuditDetail: Codable, Hashable, Identifiable {
+    enum Kind: String, Codable { case undetermined, manualProtection, mergeConflict }
+    var kind: Kind
+    var item: GearItem
+    var target: GearItem?
+    var reason: String
+    var id: String { [kind.rawValue, item.id, target?.id ?? ""].joined(separator: "|") }
+
+    static func uncertain(_ item: GearItem) -> Self {
+        Self(kind: .undetermined, item: item, reason: L10n.t("模型明确返回无法判断", "The model reported insufficient evidence."))
+    }
+
+    static func retryTitle(failed: Int, uncertain: Int) -> String {
+        failed > 0 ? L10n.t("重试失败项 (\(failed))", "Retry failed (\(failed))")
+            : L10n.t("重试无法判断项 (\(uncertain))", "Retry uncertain (\(uncertain))")
+    }
+}
+
 struct AIHealthCheckSession: Codable, Equatable {
+    var details: [AuditDetail]? = nil
     var schemaVersion: Int = 1
     var savedAt: String
     var scopeRawValue: String
@@ -400,7 +419,7 @@ struct AIHealthCheckSession: Codable, Equatable {
     var batchFailures: [GearAuditBatchFailure]
 
     var hasActionableRemainder: Bool {
-        !updates.isEmpty || !merges.isEmpty || !failedItems.isEmpty || !undeterminedItems.isEmpty || !batchFailures.isEmpty
+        skippedCount > 0 || !(details ?? []).isEmpty || !updates.isEmpty || !merges.isEmpty || !failedItems.isEmpty || !undeterminedItems.isEmpty || !batchFailures.isEmpty
     }
 }
 
@@ -415,6 +434,7 @@ struct GearAuditProgress: Sendable {
 }
 
 struct GearAuditReport {
+    var details: [AuditDetail] = []
     var updates: [GearAuditUpdateProposal]
     var merges: [GearAuditMergeProposal]
     var modelUsed: String
