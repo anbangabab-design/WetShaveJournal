@@ -133,7 +133,7 @@ struct UpdateSheetView: View {
                     .padding(12)
                     .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(ShaveTheme.accentSoft))
 
-                case .preparing, .verifying, .openingInstaller:
+                case .preparing, .verifying, .waitingForBackgroundWork, .openingInstaller:
                     HStack(spacing: 10) {
                         ProgressView()
                             .controlSize(.small)
@@ -143,6 +143,10 @@ struct UpdateSheetView: View {
                                 Text(L10n.t("正在准备安全下载…", "Preparing download…"))
                             case .openingInstaller:
                                 Text(L10n.t("正在打开安装窗口…", "Opening the installer window…"))
+                            case .waitingForBackgroundWork(_, _, let installerOpened):
+                                Text(installerOpened
+                                     ? L10n.t("后台操作结束后，App 会自动退出。", "The app will quit when background work finishes.")
+                                     : L10n.t("后台操作结束后，App 会打开安装窗口并自动退出。", "The app will open the installer and quit when background work finishes."))
                             default:
                                 Text(L10n.t("正在校验安装包大小与 SHA-256 摘要…", "Verifying installer size and SHA-256 checksum…"))
                             }
@@ -260,14 +264,17 @@ struct UpdateSheetView: View {
             .padding(.vertical, 16)
         }
         .frame(width: 530)
+        .onChange(of: store.canQuitForUpdate) { _, canQuit in
+            guard canQuit, case .waitingForBackgroundWork = updateService.downloadState else { return }
+            Task {
+                await updateService.openInstallerAndQuitIfReady { [store] in store.canQuitForUpdate }
+            }
+        }
     }
 
     private func installationMessage(installerOpened: Bool) -> String {
         if !installerOpened {
             return L10n.t("暂时无法打开安装包。可以重试，或在访达中查看。", "Could not open the installer. Retry or locate it in Finder.")
-        }
-        if !store.canQuitForUpdate {
-            return L10n.t("后台操作正在进行。结束后可以退出旧版并安装。", "Background work is in progress. Quit and install when it finishes.")
         }
         return L10n.t(
             "退出旧版后，把 App 图标拖到安装窗口里的 Applications 文件夹。",

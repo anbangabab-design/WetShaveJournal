@@ -103,6 +103,7 @@ enum UpdateDownloadState: Equatable {
     case preparing
     case downloading(progress: Double, downloadedBytes: Int64, totalBytes: Int64)
     case verifying
+    case waitingForBackgroundWork(fileURL: URL, sha256Hex: String, installerOpened: Bool)
     case openingInstaller
     case completed(fileURL: URL, sha256Hex: String, installerOpened: Bool)
     case failed(String)
@@ -114,7 +115,7 @@ enum UpdateDownloadState: Equatable {
 
     var isBusy: Bool {
         switch self {
-        case .preparing, .downloading, .verifying, .openingInstaller: return true
+        case .preparing, .downloading, .verifying, .waitingForBackgroundWork, .openingInstaller: return true
         default: return false
         }
     }

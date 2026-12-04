@@ -533,6 +533,10 @@ final class UpdateService: NSObject, ObservableObject {
         sha256Hex: String,
         shouldQuitAfterOpening: (() -> Bool)?
     ) async {
+        if shouldQuitAfterOpening?() == false {
+            downloadState = .waitingForBackgroundWork(fileURL: fileURL, sha256Hex: sha256Hex, installerOpened: false)
+            return
+        }
         downloadState = .openingInstaller
         let opening = Task { [installerOpener] in
             guard !Task.isCancelled else { return false }
@@ -542,15 +546,35 @@ final class UpdateService: NSObject, ObservableObject {
         let opened = await opening.value
         guard !opening.isCancelled else { return }
         installerOpeningTask = nil
+        if opened, shouldQuitAfterOpening?() == false {
+            downloadState = .waitingForBackgroundWork(fileURL: fileURL, sha256Hex: sha256Hex, installerOpened: true)
+            return
+        }
         downloadState = .completed(fileURL: fileURL, sha256Hex: sha256Hex, installerOpened: opened)
-        if opened, shouldQuitAfterOpening?() == true {
+        if opened, shouldQuitAfterOpening != nil {
             applicationTerminator()
         }
     }
 
     func openInstallerAndQuitIfReady(_ canQuit: @escaping () -> Bool) async {
-        guard canQuit(), case .completed(let fileURL, let sha256Hex, let installerOpened) = downloadState else { return }
+        guard canQuit() else { return }
+        switch downloadState {
+        case let .waitingForBackgroundWork(fileURL, sha256Hex, installerOpened),
+             let .completed(fileURL, sha256Hex, installerOpened):
+            await resumeInstaller(at: fileURL, sha256Hex: sha256Hex, installerOpened: installerOpened, canQuit: canQuit)
+        default:
+            break
+        }
+    }
+
+    private func resumeInstaller(
+        at fileURL: URL,
+        sha256Hex: String,
+        installerOpened: Bool,
+        canQuit: @escaping () -> Bool
+    ) async {
         if installerOpened {
+            downloadState = .completed(fileURL: fileURL, sha256Hex: sha256Hex, installerOpened: true)
             applicationTerminator()
             return
         }

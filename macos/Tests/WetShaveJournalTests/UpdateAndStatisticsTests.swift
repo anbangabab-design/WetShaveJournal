@@ -34,10 +34,15 @@ final class UpdateAndStatisticsTests: XCTestCase {
 
         var events: [String] = []
         var canOpenInstaller = true
+        var backgroundWorkStartsOnOpen = false
+        var backgroundWorkInProgress = false
         let service = UpdateService(
             installerOpener: {
                 XCTAssertTrue(FileManager.default.fileExists(atPath: $0.path))
                 events.append("open")
+                if backgroundWorkStartsOnOpen {
+                    backgroundWorkInProgress = true
+                }
                 return canOpenInstaller
             },
             applicationTerminator: { events.append("quit") },
@@ -49,7 +54,7 @@ final class UpdateAndStatisticsTests: XCTestCase {
             try data.write(to: staging)
             return await service.finalizeDownloadedTempFile(
                 stagingURL: staging, release: release, asset: asset, httpResponse: nil,
-                shouldQuitAfterOpening: { canQuit }
+                shouldQuitAfterOpening: { canQuit && !backgroundWorkInProgress }
             )
         }
 
@@ -83,10 +88,26 @@ final class UpdateAndStatisticsTests: XCTestCase {
         XCTAssertEqual(events, ["open", "open", "quit"])
 
         events.removeAll()
-        _ = try await finalize(payload, canQuit: false).get()
+        let waitingInstaller = try await finalize(payload, canQuit: false).get()
+        XCTAssertEqual(service.downloadState, .waitingForBackgroundWork(fileURL: waitingInstaller, sha256Hex: sha, installerOpened: false))
         await service.openInstallerAndQuitIfReady { false }
-        XCTAssertEqual(events, ["open"])
+        XCTAssertEqual(events, [])
         await service.openInstallerAndQuitIfReady { true }
+        XCTAssertEqual(events, ["open", "quit"])
+
+        events.removeAll()
+        _ = try await finalize(payload, canQuit: false).get()
+        service.cancelDownload()
+        await service.openInstallerAndQuitIfReady { true }
+        XCTAssertEqual(service.downloadState, .idle)
+        XCTAssertEqual(events, [])
+
+        backgroundWorkStartsOnOpen = true
+        let openedInstaller = try await finalize(payload, canQuit: true).get()
+        XCTAssertEqual(service.downloadState, .waitingForBackgroundWork(fileURL: openedInstaller, sha256Hex: sha, installerOpened: true))
+        XCTAssertEqual(events, ["open"])
+        backgroundWorkInProgress = false
+        await service.openInstallerAndQuitIfReady { !backgroundWorkInProgress }
         XCTAssertEqual(events, ["open", "quit"])
 
         let openingStarted = expectation(description: "Installer is mounting")
@@ -141,10 +162,15 @@ final class UpdateAndStatisticsTests: XCTestCase {
     func testSemVerComparisonAndPrereleaseRejection() {
         XCTAssertTrue(UpdateReleaseParser.isNewerVersion("1.3.10", than: "1.3.2"))
         XCTAssertTrue(UpdateReleaseParser.isNewerVersion("v1.4.0", than: "1.3.4"))
+        XCTAssertTrue(UpdateReleaseParser.isNewerVersion("v1.4.6.1", than: "1.4.6"))
+        XCTAssertFalse(UpdateReleaseParser.isNewerVersion("v1.4.6.1", than: "1.4.6.1"))
+        XCTAssertFalse(UpdateReleaseParser.isNewerVersion("v1.4.6", than: "1.4.6.1"))
         XCTAssertFalse(UpdateReleaseParser.isNewerVersion("1.3.4", than: "1.3.4"))
         XCTAssertFalse(UpdateReleaseParser.isNewerVersion("1.3.3", than: "1.3.4"))
         XCTAssertFalse(UpdateReleaseParser.isNewerVersion("1.4.0-beta.1", than: "1.3.4"))
         XCTAssertFalse(UpdateReleaseParser.isNewerVersion("1.4.0-rc1", than: "1.3.4"))
+        XCTAssertTrue(UpdateSecurityPolicy.isAllowedAssetFileName("WetShaveJournal-1.4.6.1-arm64.dmg", expectedVersion: "1.4.6.1"))
+        XCTAssertFalse(UpdateSecurityPolicy.isAllowedAssetFileName("WetShaveJournal-1.4.6-arm64.dmg", expectedVersion: "1.4.6.1"))
     }
 
     func testReleaseDecodingAssetSelectionAndSourceAllowlist() throws {

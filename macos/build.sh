@@ -2,8 +2,9 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
-VERSION="1.4.6"
-BUILD_NUM="24"
+VERSION="1.4.6.1"
+BUNDLE_SHORT_VERSION="$(cut -d. -f1-3 <<< "$VERSION")"
+BUILD_NUM="25"
 APP_NAME="WetShaveJournal"
 ARCH_TAG="arm64"
 STAGE_DIR="/tmp/WetShaveJournal_stage"
@@ -65,8 +66,9 @@ cat << EOF > "$APP/Contents/Info.plist"
     <key>CFBundleName</key><string>${APP_NAME}</string>
     <key>CFBundleDisplayName</key><string>${APP_NAME}</string>
     <key>CFBundleIconFile</key><string>AppIcon</string>
-    <key>CFBundleShortVersionString</key><string>${VERSION}</string>
+    <key>CFBundleShortVersionString</key><string>${BUNDLE_SHORT_VERSION}</string>
     <key>CFBundleVersion</key><string>${BUILD_NUM}</string>
+    <key>WSJReleaseVersion</key><string>${VERSION}</string>
     <key>LSMinimumSystemVersion</key><string>14.0</string>
     <key>NSAppleEventsUsageDescription</key><string>读取你的 SOTD 备忘录表格并生成本地日记。</string>
 </dict>
