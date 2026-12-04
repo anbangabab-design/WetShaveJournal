@@ -11,7 +11,7 @@ permissions:
 
 jobs:
   build-macos:
-    runs-on: macos-26
+    runs-on: macos-15-intel
     steps:
       - uses: actions/checkout@v4
       - name: Build macOS .dmg
@@ -19,6 +19,7 @@ jobs:
           cd macos
           WSJ_DATA_DIR="$GITHUB_WORKSPACE/out-macos" bash build.sh
           VER=$(grep '^VERSION=' build.sh | head -n1 | cut -d'"' -f2)
+          file "$GITHUB_WORKSPACE/out-macos/WetShaveJournal.app/Contents/MacOS/WetShaveJournal" | grep -q "arm64"
           test -f "$GITHUB_WORKSPACE/out-macos/WetShaveJournal-${VER}-arm64.dmg"
       - uses: actions/upload-artifact@v4
         with:
