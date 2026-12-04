@@ -32,6 +32,7 @@ struct JournalView: View {
 
     @State private var selectedEntryID: String?
     @State private var editingEntry: JournalEntry? = nil
+    @State private var inspectingGearItem: GearItem? = nil
     @State private var entryToDelete: JournalEntry? = nil
     @State private var availableWidth: CGFloat = 900
     @State private var compactShowingDetail: Bool = false
@@ -293,7 +294,9 @@ struct JournalView: View {
                 onBackToList: showBackButton ? { compactShowingDetail = false } : nil,
                 onCopySOTD: { copySOTD(entry) },
                 onEdit: { editingEntry = entry },
-                onDelete: { entryToDelete = entry }
+                onDelete: { entryToDelete = entry },
+                onInspectGear: { inspectingGearItem = $0 },
+                onSelectHistoryEntry: { revealEntry($0) }
             )
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         } else {
@@ -368,6 +371,10 @@ struct JournalView: View {
         }
         .sheet(item: $editingEntry) { entry in
             EntryEditorSheet(editingEntry: entry)
+                .environmentObject(store)
+        }
+        .sheet(item: $inspectingGearItem) { item in
+            GearEditorSheet(item: item, defaultCategory: item.category)
                 .environmentObject(store)
         }
         .sheet(item: $backfillDateTarget) { target in
@@ -573,6 +580,8 @@ private struct EntryDetailPane: View {
     let onCopySOTD: () -> Void
     let onEdit: () -> Void
     let onDelete: () -> Void
+    let onInspectGear: (GearItem) -> Void
+    let onSelectHistoryEntry: (String) -> Void
 
     @State private var setupGridWidth: CGFloat = 600
 
@@ -638,6 +647,7 @@ private struct EntryDetailPane: View {
         let setupColumnCount = setupGridWidth >= 480 ? 2 : 1
         let setupColumns = Array(repeating: GridItem(.flexible(), spacing: 12), count: setupColumnCount)
         let tileEstimatedWidth = setupColumnCount == 2 ? (setupGridWidth - 12) * 0.5 : setupGridWidth
+        let isNarrowTile = tileEstimatedWidth < 310
         let silhouetteSize: CGFloat = tileEstimatedWidth < 290 ? 48 : 60
 
         ScrollView {
@@ -700,7 +710,10 @@ private struct EntryDetailPane: View {
                                         entryID: entry.id,
                                         category: tile.category,
                                         rawValue: tile.rawValue,
-                                        silhouetteSize: silhouetteSize
+                                        silhouetteSize: silhouetteSize,
+                                        isNarrowTile: isNarrowTile,
+                                        onInspectGear: onInspectGear,
+                                        onSelectHistoryEntry: onSelectHistoryEntry
                                     )
                                 }
                             }
@@ -732,6 +745,13 @@ private struct GearMiniTile: View {
     let category: GearCategory
     let rawValue: String
     var silhouetteSize: CGFloat = 60
+    var isNarrowTile: Bool = false
+    let onInspectGear: (GearItem) -> Void
+    let onSelectHistoryEntry: (String) -> Void
+
+    @State private var showsUsageHistory = false
+    @State private var isHoveringCard = false
+    @State private var isHoveringCount = false
 
     private var categoryLabel: some View {
         Text(category.singularName)
@@ -741,7 +761,12 @@ private struct GearMiniTile: View {
     }
 
     @ViewBuilder
-    private func usageBadges(singleBladeUse: Int?, ordinal: Int?) -> some View {
+    private func usageBadges(
+        singleBladeUse: Int?,
+        ordinal: Int?,
+        catalogItem: GearItem?,
+        usageHistory: [GearUse]
+    ) -> some View {
         if let use = singleBladeUse {
             TagPill(
                 text: L10n.t("单片第 \(use) 次", "This blade: \(L10n.gearUseOrdinal(use))"),
@@ -750,19 +775,59 @@ private struct GearMiniTile: View {
             .fixedSize()
         }
         if let ordinal {
-            TagPill(
-                text: category == .blade
-                    ? L10n.t("型号累计第 \(ordinal) 次", "Model: \(L10n.gearUseOrdinal(ordinal))")
-                    : L10n.gearUseOrdinal(ordinal),
-                neutral: true
-            )
-            .fixedSize()
+            let pillText = category == .blade
+                ? L10n.t("型号累计第 \(ordinal) 次", "Model: \(L10n.gearUseOrdinal(ordinal))")
+                : L10n.gearUseOrdinal(ordinal)
+
+            if let item = catalogItem, !usageHistory.isEmpty {
+                Button {
+                    showsUsageHistory.toggle()
+                } label: {
+                    TagPill(
+                        text: pillText,
+                        color: ShaveTheme.accent,
+                        neutral: !isHoveringCount && !showsUsageHistory
+                    )
+                    .fixedSize()
+                }
+                .buttonStyle(.plain)
+                .onHover { isHoveringCount = $0 }
+                .help(L10n.t("点击查看该装备的历史使用记录（共 \(usageHistory.count) 次）", "Click to view usage history (\(usageHistory.count) uses)"))
+                .popover(isPresented: $showsUsageHistory, arrowEdge: .top) {
+                    GearUsageHistoryPopover(
+                        title: L10n.t("使用历史", "Usage History"),
+                        subtitle: item.canonicalDisplayName,
+                        history: usageHistory,
+                        onSelect: { targetEntryID in
+                            showsUsageHistory = false
+                            onSelectHistoryEntry(targetEntryID)
+                        }
+                    ) { use in
+                        HStack(spacing: 8) {
+                            Text(L10n.gearUseDate(use.date))
+                                .fontWeight(use.entryID == entryID ? .semibold : .regular)
+                                .foregroundStyle(use.entryID == entryID ? ShaveTheme.accent : .primary)
+                            if use.entryID == entryID {
+                                TagPill(text: L10n.t("本篇", "Current"), color: ShaveTheme.accent)
+                            }
+                            Spacer(minLength: 4)
+                            Text(L10n.gearUseOrdinal(use.ordinal))
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                }
+            } else {
+                TagPill(text: pillText, neutral: true)
+                    .fixedSize()
+            }
         }
     }
 
     var body: some View {
         let (_, ov) = store.resolveGear(category: category, rawValue: rawValue)
         let identity = GearIdentity(category: category, override: ov)
+        let catalogItem = store.catalogSnapshot.item(for: identity)
+        let usageHistory = catalogItem.map { store.catalogSnapshot.usageHistory(for: $0) } ?? []
         let ordinal = store.catalogSnapshot.usageOrdinal(entryID: entryID, identity: identity)
         let singleBladeUse = category == .blade ? GearKnowledgeBase.parseBladeUsage(rawValue).useCount : nil
         let specTags = GearSpecFormatter.specTags(category: category, override: ov, includeSampleTag: true)
@@ -775,18 +840,19 @@ private struct GearMiniTile: View {
             : nil
 
         VStack(alignment: .leading, spacing: 9) {
-            ViewThatFits(in: .horizontal) {
-                HStack(spacing: 5) {
-                    categoryLabel
-                    Spacer(minLength: 4)
-                    usageBadges(singleBladeUse: singleBladeUse, ordinal: ordinal)
-                }
+            if singleBladeUse != nil && isNarrowTile {
                 VStack(alignment: .leading, spacing: 5) {
                     categoryLabel
                     FlowLayout(spacing: 5, lineSpacing: 5) {
-                        usageBadges(singleBladeUse: singleBladeUse, ordinal: ordinal)
+                        usageBadges(singleBladeUse: singleBladeUse, ordinal: ordinal, catalogItem: catalogItem, usageHistory: usageHistory)
                     }
                     .frame(maxWidth: .infinity, alignment: .trailing)
+                }
+            } else {
+                HStack(spacing: 5) {
+                    categoryLabel
+                    Spacer(minLength: 4)
+                    usageBadges(singleBladeUse: singleBladeUse, ordinal: ordinal, catalogItem: catalogItem, usageHistory: usageHistory)
                 }
             }
 
@@ -840,8 +906,27 @@ private struct GearMiniTile: View {
             RoundedRectangle(cornerRadius: 12, style: .continuous)
                 .fill(ShaveTheme.subtleSurface(scheme))
         )
+        .overlay(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .stroke(
+                    (isHoveringCard && catalogItem != nil) ? ShaveTheme.accent.opacity(0.45) : Color.clear,
+                    lineWidth: 1.2
+                )
+                .allowsHitTesting(false)
+        )
         .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .help(ov.canonicalDisplayName)
+        .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .onHover { isHoveringCard = $0 }
+        .onTapGesture {
+            if let item = catalogItem {
+                onInspectGear(item)
+            }
+        }
+        .help(
+            catalogItem != nil
+                ? L10n.t("\(ov.canonicalDisplayName)（点击查看装备详情）", "\(ov.canonicalDisplayName) (Click to view gear details)")
+                : ov.canonicalDisplayName
+        )
     }
 }
 

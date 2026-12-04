@@ -13,7 +13,7 @@ struct WetShaveJournalApp: App {
                 .preferredColorScheme(store.appearanceMode.colorScheme)
                 .frame(minWidth: 560, minHeight: 500)
         }
-        .windowToolbarStyle(.unified)
+        .windowToolbarStyle(.unified(showsTitle: false))
         .defaultSize(width: 1240, height: 800)
         .commands {
             CommandGroup(after: .appInfo) {

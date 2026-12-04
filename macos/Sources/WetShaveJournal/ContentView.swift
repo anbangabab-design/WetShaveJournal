@@ -53,11 +53,12 @@ struct ContentView: View {
                 NavigationLink(value: tab) {
                     HStack(spacing: 10) {
                         Image(systemName: tab.icon)
-                            .font(.system(size: 15.5, weight: .medium))
-                            .foregroundStyle(selectedTab == tab ? ShaveTheme.accent : .secondary)
+                            .font(.system(size: 16, weight: .medium))
+                            .foregroundStyle(ShaveTheme.accent)
                             .frame(width: 24)
                         Text(tab.displayName)
                             .font(.system(size: 15.5, weight: selectedTab == tab ? .semibold : .regular))
+                            .foregroundStyle(.primary)
                         Spacer()
                         if tab == .journal {
                             Text("\(store.database.entries.count)")
@@ -72,38 +73,38 @@ struct ContentView: View {
                                 .foregroundStyle(ShaveTheme.amber)
                         }
                     }
-                    .padding(.vertical, 6)
+                    .padding(.vertical, 5)
                 }
             }
             .listStyle(.sidebar)
-            .navigationSplitViewColumnWidth(min: 180, ideal: 214, max: 250)
+            .navigationSplitViewColumnWidth(min: 196, ideal: 226, max: 264)
             .safeAreaInset(edge: .bottom) {
-                VStack(alignment: .leading, spacing: 8) {
-                    Divider()
-                    HStack(spacing: 6) {
-                        ForEach(AppearanceMode.allCases) { mode in
-                            Button {
-                                store.appearanceMode = mode
-                            } label: {
-                                Image(systemName: mode.icon)
-                                    .font(.system(size: 14, weight: .medium))
-                                    .frame(maxWidth: .infinity, minHeight: 30)
-                                    .background(
-                                        RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                            .fill(store.appearanceMode == mode ? ShaveTheme.accentSoft : Color.clear)
-                                    )
-                                    .foregroundStyle(store.appearanceMode == mode ? ShaveTheme.accent : .secondary)
-                                    .contentShape(Rectangle())
-                            }
-                            .buttonStyle(.plain)
-                            .frame(maxWidth: .infinity, minHeight: 30)
-                            .contentShape(Rectangle())
-                            .help(mode.displayName)
+                HStack(spacing: 4) {
+                    ForEach(AppearanceMode.allCases) { mode in
+                        Button {
+                            store.appearanceMode = mode
+                        } label: {
+                            Image(systemName: mode.icon)
+                                .font(.system(size: 14, weight: .medium))
+                                .frame(maxWidth: .infinity, minHeight: 30)
+                                .background(
+                                    Capsule()
+                                        .fill(store.appearanceMode == mode ? ShaveTheme.accentSoft : Color.clear)
+                                )
+                                .foregroundStyle(store.appearanceMode == mode ? ShaveTheme.accent : .secondary)
+                                .contentShape(Capsule())
                         }
+                        .buttonStyle(.plain)
+                        .frame(maxWidth: .infinity, minHeight: 30)
+                        .contentShape(Capsule())
+                        .help(mode.displayName)
                     }
-                    .padding(.horizontal, 12)
-                    .padding(.bottom, 10)
                 }
+                .padding(4)
+                .glassEffect(.regular, in: Capsule())
+                .padding(.horizontal, 12)
+                .padding(.bottom, 12)
+                .padding(.top, 4)
             }
         } detail: {
             ZStack(alignment: .bottom) {
@@ -206,14 +207,13 @@ struct ContentView: View {
                     .id(toast.id)
                     .padding(.horizontal, 16)
                     .padding(.vertical, 10)
-                    .background(.regularMaterial, in: Capsule())
-                    .overlay(Capsule().stroke(ShaveTheme.cardBorder(scheme), lineWidth: 1))
-                    .shadow(color: .black.opacity(0.10), radius: 10, y: 4)
+                    .glassEffect(.regular, in: Capsule())
                     .padding(.bottom, 18)
                     .transition(.move(edge: .bottom).combined(with: .opacity))
                 }
             }
             .animation(.easeInOut(duration: 0.22), value: store.toast)
+            .navigationTitle("")
             .toolbar {
                 ToolbarItemGroup(placement: .primaryAction) {
                     Button {
@@ -232,7 +232,7 @@ struct ContentView: View {
                     } label: {
                         Label(L10n.t("记一次 SOTD", "New SOTD"), systemImage: "plus")
                     }
-                    .buttonStyle(.borderedProminent)
+                    .buttonStyle(.glassProminent)
                     .tint(ShaveTheme.accent)
                     .disabled(store.isReadOnlyProtected)
                 }

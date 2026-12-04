@@ -778,7 +778,7 @@ final class UpdateAndStatisticsTests: XCTestCase {
             }
         )
         XCTAssertEqual(outcomeA.status, "succeeded")
-        XCTAssertEqual(try String(contentsOf: targetA.appendingPathComponent("VERSION_MARKER")), "1.4.7")
+        XCTAssertEqual(try String(contentsOf: targetA.appendingPathComponent("VERSION_MARKER"), encoding: .utf8), "1.4.7")
         XCTAssertFalse(fm.fileExists(atPath: swapTempA.path))
         XCTAssertFalse(fm.fileExists(atPath: stagingA.path))
 
@@ -818,7 +818,7 @@ final class UpdateAndStatisticsTests: XCTestCase {
             waitForStartupReceipt: { nil }
         )
         XCTAssertEqual(outcomeB.status, "rolled_back")
-        XCTAssertEqual(try String(contentsOf: targetB.appendingPathComponent("VERSION_MARKER")), "1.4.6.2")
+        XCTAssertEqual(try String(contentsOf: targetB.appendingPathComponent("VERSION_MARKER"), encoding: .utf8), "1.4.6.2")
         XCTAssertTrue(fm.fileExists(atPath: preservedDMG.path))
         XCTAssertFalse(fm.fileExists(atPath: swapTempB.path))
 

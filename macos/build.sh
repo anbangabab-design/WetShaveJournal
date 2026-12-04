@@ -2,9 +2,9 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
-VERSION="1.4.7"
+VERSION="1.4.8"
 BUNDLE_SHORT_VERSION="$(cut -d. -f1-3 <<< "$VERSION")"
-BUILD_NUM="27"
+BUILD_NUM="28"
 APP_NAME="WetShaveJournal"
 ARCH_TAG="arm64"
 STAGE_DIR="/tmp/WetShaveJournal_stage"
@@ -41,14 +41,14 @@ rm -rf "$STAGE_DIR"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Helpers" "$APP/Contents/Resources"
 
 echo "[1/5] Compiling WetShaveJournal v${VERSION} (Build ${BUILD_NUM}) & Updater Helper..."
-swiftc -O -swift-version 5 -parse-as-library -target arm64-apple-macosx14.0 \
+swiftc -O -swift-version 5 -parse-as-library -target arm64-apple-macosx26.0 \
   -sdk "$SDK_PATH" \
   -module-cache-path "$TMP_CACHE" \
   -framework SwiftUI -framework Charts -framework AppKit -framework Foundation -framework UniformTypeIdentifiers -framework Security \
   "$SCRIPT_DIR/Sources/WetShaveJournal/"*.swift \
   -o "$TMP_BIN"
 
-swiftc -O -swift-version 5 -target arm64-apple-macosx14.0 \
+swiftc -O -swift-version 5 -target arm64-apple-macosx26.0 \
   -sdk "$SDK_PATH" \
   -module-cache-path "$TMP_CACHE" \
   -framework Foundation \
@@ -82,7 +82,7 @@ cat << EOF > "$APP/Contents/Info.plist"
     <key>CFBundleShortVersionString</key><string>${BUNDLE_SHORT_VERSION}</string>
     <key>CFBundleVersion</key><string>${BUILD_NUM}</string>
     <key>WSJReleaseVersion</key><string>${VERSION}</string>
-    <key>LSMinimumSystemVersion</key><string>14.0</string>
+    <key>LSMinimumSystemVersion</key><string>26.0</string>
     <key>NSAppleEventsUsageDescription</key><string>读取你的 SOTD 备忘录表格并生成本地日记。</string>
 </dict>
 </plist>
