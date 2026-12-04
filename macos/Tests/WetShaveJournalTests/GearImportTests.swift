@@ -2,6 +2,21 @@ import XCTest
 @testable import WetShaveJournal
 
 final class GearImportTests: XCTestCase {
+    func testSoapMetadataRoundTripsWithChineseAndEnglishHeaders() throws {
+        let csv = "category,name,status,soapBase,scentNotes\nsoap,Example,Wishlist,  Tallow  ,\"Cedar, rose\""
+        let imported = try GearImportService.preview(data: Data(csv.utf8), fileExtension: "csv", existing: [])
+        let rule = try XCTUnwrap(imported.added.first?.rule)
+        XCTAssertEqual(rule.soapBase, "Tallow")
+        XCTAssertEqual(rule.scentNotes, "Cedar, rose")
+        XCTAssertEqual(rule.status, .wishlist)
+        let db = JournalDatabase(overrides: ["剃须皂|example": rule])
+        let exported = GearCatalogService.exportGearLibraryCSV(catalog: GearCatalogService.buildSnapshot(from: db, revision: 1))
+        let reimported = try GearImportService.preview(data: Data(exported.utf8), fileExtension: "csv", existing: [])
+        XCTAssertEqual(reimported.added.first?.rule.soapBase, rule.soapBase)
+        XCTAssertEqual(reimported.added.first?.rule.scentNotes, rule.scentNotes)
+        XCTAssertEqual(reimported.added.first?.rule.status, rule.status)
+    }
+
     func testJSONContainersAndDuplicateRows() throws {
         let array = #"[{"category":"brush","brand":"Example","model":"B","brushMaterial":"badger","knotSize":"26mm"},{"分类":"剃须刷","品牌":"Example","型号":"B","刷毛":"獾毛","结径":"26mm"},12,{"category":"unknown","name":"B"},{"category":"soap"}]"#
         for json in [array, "{\"items\":\(array)}", "{\"gear\":\(array)}"] {

@@ -259,6 +259,7 @@ enum GearStatus: String, Codable, CaseIterable, Identifiable {
     case borrowed = "借用"
     case sold = "已出"
     case inStock = "有"
+    case wishlist = "种草"
     case outOfStock = "无"
 
     var id: String { rawValue }
@@ -269,6 +270,7 @@ enum GearStatus: String, Codable, CaseIterable, Identifiable {
         case .borrowed: return L10n.t("借用", "Borrowed")
         case .sold: return L10n.t("已出", "Sold")
         case .inStock: return L10n.t("有", "In Stock")
+        case .wishlist: return L10n.t("种草", "Wishlist")
         case .outOfStock: return L10n.t("无", "Out of Stock")
         }
     }
@@ -277,6 +279,7 @@ enum GearStatus: String, Codable, CaseIterable, Identifiable {
         let container = try decoder.singleValueContainer()
         let raw = try container.decode(String.self)
         switch raw {
+        case "种草", "Wishlist", "wishlist": self = .wishlist
         case "在用", "闲置":
             self = .active
         case "借用":
@@ -294,9 +297,9 @@ enum GearStatus: String, Codable, CaseIterable, Identifiable {
 
     static func options(for category: GearCategory) -> [GearStatus] {
         if category == .blade {
-            return [.inStock, .outOfStock]
+            return [.inStock, .outOfStock, .wishlist]
         }
-        return [.active, .borrowed, .sold]
+        return [.active, .borrowed, .sold, .wishlist]
     }
 
     static func normalized(_ status: GearStatus?, for category: GearCategory) -> GearStatus {
@@ -305,11 +308,13 @@ enum GearStatus: String, Codable, CaseIterable, Identifiable {
         }
         if category == .blade {
             switch st {
+            case .wishlist: return .wishlist
             case .inStock, .active, .borrowed: return .inStock
             case .outOfStock, .sold: return .outOfStock
             }
         } else {
             switch st {
+            case .wishlist: return .wishlist
             case .active, .inStock: return .active
             case .borrowed: return .borrowed
             case .sold, .outOfStock: return .sold
@@ -322,6 +327,7 @@ enum GearStatus: String, Codable, CaseIterable, Identifiable {
         case .active, .inStock: return 0
         case .borrowed: return 1
         case .sold, .outOfStock: return 2
+        case .wishlist: return 3
         }
     }
 
@@ -348,6 +354,11 @@ struct GearOverride: Codable, Hashable {
     var brushMaterial: BrushMaterial?
     var badgerTreatment: BadgerTreatment?
     var badgerBand: BadgerBand?
+    var soapBase: String?
+    // An explicit JSON null keeps a user-cleared field distinct from missing legacy data.
+    var soapBaseCleared: Bool?
+    var scentNotes: String?
+    var scentNotesCleared: Bool?
     var knotSize: String?
     var knotShape: BrushKnotShape?
     /// 剃须皂 / 须后是否为小样（默认 nil / false）
@@ -375,6 +386,10 @@ struct GearOverride: Codable, Hashable {
         brushMaterial: BrushMaterial? = nil,
         badgerTreatment: BadgerTreatment? = nil,
         badgerBand: BadgerBand? = nil,
+        soapBase: String? = nil,
+        soapBaseCleared: Bool? = nil,
+        scentNotes: String? = nil,
+        scentNotesCleared: Bool? = nil,
         knotSize: String? = nil,
         knotShape: BrushKnotShape? = nil,
         isSample: Bool? = nil,
@@ -398,6 +413,10 @@ struct GearOverride: Codable, Hashable {
         self.brushMaterial = brushMaterial
         self.badgerTreatment = badgerTreatment
         self.badgerBand = badgerBand
+        self.soapBase = soapBase
+        self.soapBaseCleared = soapBaseCleared
+        self.scentNotes = scentNotes
+        self.scentNotesCleared = scentNotesCleared
         self.knotSize = knotSize
         self.knotShape = knotShape
         self.isSample = isSample
@@ -429,6 +448,10 @@ struct GearOverride: Codable, Hashable {
             brushMaterial: item.brushMaterial,
             badgerTreatment: item.badgerTreatment,
             badgerBand: item.badgerBand,
+            soapBase: item.soapBase,
+            soapBaseCleared: item.soapBaseCleared,
+            scentNotes: item.scentNotes,
+            scentNotesCleared: item.scentNotesCleared,
             knotSize: item.knotSize,
             knotShape: item.knotShape,
             isSample: item.isSample ? true : nil,
@@ -442,6 +465,8 @@ struct GearOverride: Codable, Hashable {
     enum CodingKeys: String, CodingKey {
         case brand, name, model, razorType, isAdjustable, isSlant, material, plateType, gapOrSpec
         case bladeType, handleBrand, knotBrand, brushMaterial, badgerTreatment, badgerBand, knotSize, knotShape
+        case soapBase
+        case scentNotes
         case isSample, status, notes, recognizedSource, isManuallyConfirmed, updatedAt
     }
 
@@ -495,6 +520,10 @@ struct GearOverride: Codable, Hashable {
         brushMaterial = try c.decodeIfPresent(BrushMaterial.self, forKey: .brushMaterial)
         badgerTreatment = try c.decodeIfPresent(BadgerTreatment.self, forKey: .badgerTreatment)
         badgerBand = try c.decodeIfPresent(BadgerBand.self, forKey: .badgerBand)
+        soapBase = try c.decodeIfPresent(String.self, forKey: .soapBase)
+        soapBaseCleared = c.contains(.soapBase) && soapBase == nil ? true : nil
+        scentNotes = try c.decodeIfPresent(String.self, forKey: .scentNotes)
+        scentNotesCleared = c.contains(.scentNotes) && scentNotes == nil ? true : nil
         knotSize = try c.decodeIfPresent(String.self, forKey: .knotSize)
         knotShape = try c.decodeIfPresent(BrushKnotShape.self, forKey: .knotShape)
         isSample = try c.decodeIfPresent(Bool.self, forKey: .isSample)
@@ -521,6 +550,16 @@ struct GearOverride: Codable, Hashable {
         try c.encodeIfPresent(brushMaterial, forKey: .brushMaterial)
         try c.encodeIfPresent(badgerTreatment, forKey: .badgerTreatment)
         try c.encodeIfPresent(badgerBand, forKey: .badgerBand)
+        if soapBase == nil && soapBaseCleared == true {
+            try c.encodeNil(forKey: .soapBase)
+        } else {
+            try c.encodeIfPresent(soapBase, forKey: .soapBase)
+        }
+        if scentNotes == nil && scentNotesCleared == true {
+            try c.encodeNil(forKey: .scentNotes)
+        } else {
+            try c.encodeIfPresent(scentNotes, forKey: .scentNotes)
+        }
         try c.encodeIfPresent(knotSize, forKey: .knotSize)
         try c.encodeIfPresent(knotShape, forKey: .knotShape)
         if isSample == true {
@@ -588,6 +627,8 @@ struct GearOverride: Codable, Hashable {
             brushMaterial?.rawValue ?? "",
             badgerTreatment?.rawValue ?? "",
             badgerBand?.rawValue ?? "",
+            soapBase ?? "", soapBaseCleared == true ? "1" : "0",
+            scentNotes ?? "", scentNotesCleared == true ? "1" : "0",
             knotSize ?? "",
             knotShape?.rawValue ?? "",
             isSample == true ? "1" : "0",
@@ -683,6 +724,11 @@ struct GearItem: Identifiable, Hashable, Codable {
     var brushMaterial: BrushMaterial?
     var badgerTreatment: BadgerTreatment?
     var badgerBand: BadgerBand?
+    var soapBase: String?
+    // An explicit JSON null keeps a user-cleared field distinct from missing legacy data.
+    var soapBaseCleared: Bool?
+    var scentNotes: String?
+    var scentNotesCleared: Bool?
     var knotSize: String?
     var knotShape: BrushKnotShape?
     var isSample: Bool
@@ -695,6 +741,8 @@ struct GearItem: Identifiable, Hashable, Codable {
     var canonicalDisplayName: String {
         GearOverride.formatCanonicalDisplayName(brand: brand, model: model, fallbackName: name)
     }
+
+    var isEligibleForNeglectedRanking: Bool { category != .blade && status == .active }
 
     var snapshotFingerprint: String {
         let parts: [String] = [
@@ -712,6 +760,8 @@ struct GearItem: Identifiable, Hashable, Codable {
             brushMaterial?.rawValue ?? "",
             badgerTreatment?.rawValue ?? "",
             badgerBand?.rawValue ?? "",
+            soapBase ?? "", soapBaseCleared == true ? "1" : "0",
+            scentNotes ?? "", scentNotesCleared == true ? "1" : "0",
             knotSize ?? "",
             knotShape?.rawValue ?? "",
             isSample ? "1" : "0",
@@ -815,6 +865,9 @@ enum GearSpecFormatter {
                 if let bb = item.badgerBand { list.append(bb.displayName) }
             }
             if let sh = item.knotShape { list.append(sh.displayName) }
+        case .soap, .afterShave:
+            if let base = item.soapBase { list.append(base) }
+            if let scent = item.scentNotes { list.append(scent) }
         default:
             break
         }

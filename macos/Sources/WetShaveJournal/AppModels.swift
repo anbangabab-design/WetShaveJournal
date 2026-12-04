@@ -336,6 +336,8 @@ struct WebRecognitionResult: Hashable {
     var brushMaterial: BrushMaterial?
     var badgerTreatment: BadgerTreatment?
     var badgerBand: BadgerBand?
+    var soapBase: String?
+    var scentNotes: String?
     var knotSize: String?
     var knotShape: BrushKnotShape?
     var confidence: Double

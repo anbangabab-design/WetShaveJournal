@@ -45,6 +45,9 @@ struct GearCardView: View {
 
     private var bottomPills: [CompactPill] {
         var result: [CompactPill] = []
+        if item.status == .wishlist {
+            result.append(CompactPill(id: "wishlist", text: item.status.displayName, tint: ShaveTheme.slate))
+        }
         if let ks = brushKnotSize {
             result.append(CompactPill(id: "knot-\(ks)", text: ks, tint: ShaveTheme.accent))
         }

@@ -373,7 +373,7 @@ struct StatsView: View {
             for group in store.brandGroups(for: cat) {
                 var cur = map[group.brand] ?? (0, 0)
                 cur.uses += group.totalUses
-                cur.owned += group.items.count
+                cur.owned += group.items.filter { $0.status != .wishlist }.count
                 map[group.brand] = cur
             }
         }
@@ -411,8 +411,8 @@ struct StatsView: View {
             let cal = Calendar.current
             let today = cal.startOfDay(for: Date())
             var activeItems: [GearItem] = []
-            for cat in GearCategory.allCases where cat != .blade {
-                activeItems.append(contentsOf: store.gearItems(for: cat).filter { $0.status == .active })
+            for cat in GearCategory.allCases {
+                activeItems.append(contentsOf: store.gearItems(for: cat).filter(\.isEligibleForNeglectedRanking))
             }
             var usedWithDays: [(item: GearItem, days: Int)] = []
             var neverUsed: [GearItem] = []
@@ -691,7 +691,7 @@ struct StatsView: View {
                                 ? String(format: L10n.isEnglish ? "%.1f d" : "%.1f 天", snapshot.avgIntervalDays)
                                 : "—"
                         )
-                        KPICard(title: L10n.t("剃须刀", "Razors"), value: "\(store.gearItems(for: .razor).count)")
+                        KPICard(title: L10n.t("剃须刀", "Razors"), value: "\(store.gearItems(for: .razor).filter { $0.status != .wishlist }.count)")
                     }
 
                     // 第一行（全宽）：股票大盘风纯折线趋势图（删掉活跃热力图）

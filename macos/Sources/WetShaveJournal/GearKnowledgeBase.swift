@@ -607,6 +607,12 @@ enum GearSanitizer {
         } else {
             clean.handleBrand = nil
         }
+        let soapBase = clean.soapBase?.trimmingCharacters(in: .whitespacesAndNewlines)
+        clean.soapBase = category == .soap && soapBase?.isEmpty == false ? soapBase : nil
+        clean.soapBaseCleared = category == .soap && clean.soapBase == nil ? clean.soapBaseCleared : nil
+        let scentNotes = clean.scentNotes?.trimmingCharacters(in: .whitespacesAndNewlines)
+        clean.scentNotes = category.supportsSample && scentNotes?.isEmpty == false ? scentNotes : nil
+        clean.scentNotesCleared = category.supportsSample && clean.scentNotes == nil ? clean.scentNotesCleared : nil
         clean.status = GearStatus.normalized(clean.status, for: category)
         return clean
     }

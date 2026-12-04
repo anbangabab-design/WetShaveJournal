@@ -4,6 +4,8 @@ import AppKit
 // MARK: - AI 业务领域结构化解码模型（R05）
 
 private struct RecognizeGearPayload: Decodable {
+    let scentNotesEvidence: String?
+    let soapBaseEvidence: String?
     let brand: String?
     let handleBrand: String?
     let model: String?
@@ -19,6 +21,8 @@ private struct RecognizeGearPayload: Decodable {
     let brushMaterial: String?
     let badgerTreatment: String?
     let badgerBand: String?
+    let soapBase: String?
+    let scentNotes: String?
     let knotSize: String?
     let knotShape: String?
     let confidence: Double?
@@ -47,11 +51,15 @@ private struct AuditBatchItemInput: Encodable {
     let brushMaterial: String?
     let badgerTreatment: String?
     let badgerBand: String?
+    let soapBase: String?
+    let scentNotes: String?
     let knotSize: String?
     let knotShape: String?
 }
 
 private struct AuditUpdatePayload: Decodable {
+    let scentNotesEvidence: String?
+    let soapBaseEvidence: String?
     let id: String
     let brand: String?
     let handleBrand: String?
@@ -68,6 +76,8 @@ private struct AuditUpdatePayload: Decodable {
     let brushMaterial: String?
     let badgerTreatment: String?
     let badgerBand: String?
+    let soapBase: String?
+    let scentNotes: String?
     let knotSize: String?
     let knotShape: String?
     let confidence: Double?
@@ -600,6 +610,10 @@ actor WebGearRecognizer {
           "brushMaterial": one of ["獾毛", "人造丝", "猪鬃", "马毛", "羊毛", "混毛", "其他"] or null,
           "badgerTreatment": one of ["无漂", "漂尖"] or null,
           "badgerBand": one of ["二段", "三段"] or null,
+          "soapBase": product-specific 皂基 string only when missing and directly supported by a source, otherwise null,
+          "soapBaseEvidence": source excerpt containing the suggested value verbatim or null,
+          "scentNotes": product-specific 香调 string only when missing and directly supported by a source, otherwise null,
+          "scentNotesEvidence": source excerpt containing the suggested value verbatim or null,
           "knotSize": string like "26mm" or null,
           "knotShape": one of ["Fan", "Bulb", "Hybrid"] or null,
           "confidence": number between 0.0 and 1.0,
@@ -671,6 +685,8 @@ actor WebGearRecognizer {
             brushMaterial: category == .brush ? Self.cleanStr(parsed.brushMaterial).flatMap(BrushMaterial.init(rawValue:)) : nil,
             badgerTreatment: category == .brush ? Self.cleanStr(parsed.badgerTreatment).flatMap(BadgerTreatment.init(rawValue:)) : nil,
             badgerBand: category == .brush ? Self.cleanStr(parsed.badgerBand).flatMap(BadgerBand.init(rawValue:)) : nil,
+            soapBase: category == .soap ? Self.sourcedValue(parsed.soapBase, excerpt: parsed.soapBaseEvidence, verified: completion.webSearchEvidence == .verifiedWithSources) : nil,
+            scentNotes: category.supportsSample ? Self.sourcedValue(parsed.scentNotes, excerpt: parsed.scentNotesEvidence, verified: completion.webSearchEvidence == .verifiedWithSources) : nil,
             knotSize: category == .brush ? Self.cleanStr(parsed.knotSize) : nil,
             knotShape: category == .brush ? Self.cleanStr(parsed.knotShape).flatMap(BrushKnotShape.init(rawValue:)) : nil,
             confidence: confidence,
@@ -736,6 +752,10 @@ actor WebGearRecognizer {
               "brushMaterial": one of ["獾毛", "人造丝", "猪鬃", "马毛", "羊毛", "混毛", "其他"] or null,
               "badgerTreatment": one of ["无漂", "漂尖"] or null,
               "badgerBand": one of ["二段", "三段"] or null,
+              "soapBase": product-specific 皂基 string only when missing and directly supported by a source, otherwise null,
+              "soapBaseEvidence": source excerpt containing the suggested value verbatim or null,
+              "scentNotes": product-specific 香调 string only when missing and directly supported by a source, otherwise null,
+              "scentNotesEvidence": source excerpt containing the suggested value verbatim or null,
               "knotSize": string or null,
               "knotShape": one of ["Fan", "Bulb", "Hybrid"] or null,
               "confidence": number 0.0-1.0,
@@ -821,6 +841,8 @@ actor WebGearRecognizer {
                     brushMaterial: it.brushMaterial?.rawValue,
                     badgerTreatment: it.badgerTreatment?.rawValue,
                     badgerBand: it.badgerBand?.rawValue,
+                    soapBase: it.soapBase,
+                    scentNotes: it.scentNotes,
                     knotSize: it.knotSize,
                     knotShape: it.knotShape?.rawValue
                 )
@@ -945,6 +967,7 @@ actor WebGearRecognizer {
                     if let proposal = Self.buildAuditProposal(
                         orig: orig,
                         payload: u,
+                        verifiedSources: completion.webSearchEvidence == .verifiedWithSources,
                         actualModel: completion.actualModel,
                         snapshotFingerprint: snapshotByID[orig.id] ?? orig.snapshotFingerprint
                     ) {
@@ -1024,9 +1047,15 @@ actor WebGearRecognizer {
         )
     }
 
+    private nonisolated static func sourcedValue(_ value: String?, excerpt: String?, verified: Bool) -> String? {
+        guard verified, let value = cleanStr(value), excerpt?.localizedCaseInsensitiveContains(value) == true else { return nil }
+        return value
+    }
+
     private nonisolated static func buildAuditProposal(
         orig: GearItem,
         payload u: AuditUpdatePayload,
+        verifiedSources: Bool,
         actualModel: String,
         snapshotFingerprint: String
     ) -> GearAuditUpdateProposal? {
@@ -1077,6 +1106,14 @@ actor WebGearRecognizer {
             break
         }
 
+        if orig.category == .soap, orig.soapBase == nil, orig.soapBaseCleared != true {
+            rawOv.soapBase = sourcedValue(u.soapBase, excerpt: u.soapBaseEvidence, verified: verifiedSources)
+        }
+
+        if orig.category.supportsSample, orig.scentNotes == nil, orig.scentNotesCleared != true {
+            rawOv.scentNotes = sourcedValue(u.scentNotes, excerpt: u.scentNotesEvidence, verified: verifiedSources)
+        }
+
         let ov = GearSanitizer.sanitizeOverride(
             rawOv,
             category: orig.category,
@@ -1099,6 +1136,8 @@ actor WebGearRecognizer {
         if ov.brushMaterial != orig.brushMaterial, let v = ov.brushMaterial { diffs.append("\(L10n.t("刷毛", "Hair")): \(orig.brushMaterial?.displayName ?? "—") → \(v.displayName)") }
         if ov.badgerTreatment != orig.badgerTreatment, let v = ov.badgerTreatment { diffs.append("\(L10n.t("处理", "Tips")): \(orig.badgerTreatment?.displayName ?? "—") → \(v.displayName)") }
         if ov.badgerBand != orig.badgerBand, let v = ov.badgerBand { diffs.append("\(L10n.t("段数", "Band")): \(orig.badgerBand?.displayName ?? "—") → \(v.displayName)") }
+        if ov.soapBase != orig.soapBase, let value = ov.soapBase { diffs.append("\(L10n.t("皂基", "Soap base")): \(value)") }
+        if ov.scentNotes != orig.scentNotes, let value = ov.scentNotes { diffs.append("\(L10n.t("香调", "Scent notes")): \(value)") }
         if ov.knotSize != orig.knotSize, let v = ov.knotSize { diffs.append("\(L10n.t("结径", "Size")): \(orig.knotSize ?? "—") → \(v)") }
         if ov.knotShape != orig.knotShape, let v = ov.knotShape { diffs.append("\(L10n.t("毛型", "Shape")): \(orig.knotShape?.rawValue ?? "—") → \(v.rawValue)") }
 

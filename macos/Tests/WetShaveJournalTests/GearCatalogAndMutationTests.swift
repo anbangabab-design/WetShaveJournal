@@ -11,6 +11,61 @@ final class GearCatalogAndMutationTests: XCTestCase {
         return (JournalStore(dataDirectoryURL: dir, loadUserPreferences: false), dir)
     }
 
+    func testMetadataCleanupAndExplicitClear() throws {
+        let raw = GearOverride(brand: "Example", name: "Soap", soapBase: "  Base  ", scentNotes: "  Cedar\n")
+        for category in GearCategory.allCases {
+            let clean = GearSanitizer.sanitizeOverride(raw, category: category)
+            XCTAssertEqual(clean.soapBase, category == .soap ? "Base" : nil)
+            XCTAssertEqual(clean.scentNotes, category.supportsSample ? "Cedar" : nil)
+        }
+        let key = "剃须皂|soap"
+        let update = GearMutationService.planUpdateGearItem(rawKeys: [key], category: .soap,
+            newOverride: GearOverride(brand: "Example", name: "Soap"), in: JournalDatabase(overrides: [key: raw]))
+        let cleared = try XCTUnwrap(update.database.overrides[key])
+        let decoded = try JSONDecoder().decode(GearOverride.self, from: JSONEncoder().encode(cleared))
+        XCTAssertNil(decoded.soapBase)
+        XCTAssertNil(decoded.scentNotes)
+        XCTAssertEqual(decoded.soapBaseCleared, true)
+        XCTAssertEqual(decoded.scentNotesCleared, true)
+    }
+
+    func testSoapMergeAndUndoRetainBothItemsMetadata() throws {
+        let (store, dir) = try makeTempStore()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        for rule in [GearOverride(brand: "A", name: "A One", soapBase: "Base", scentNotes: "Rose"),
+                     GearOverride(brand: "A", name: "A Two", scentNotes: "Cedar")] {
+            try store.updateGearItem(rawKeys: [], category: .soap, newOverride: rule).get()
+        }
+        let items = store.gearItems(for: .soap)
+        let source = try XCTUnwrap(items.first { $0.name == "A One" })
+        let target = try XCTUnwrap(items.first { $0.name == "A Two" })
+        try store.mergeGearItem(source: source, into: target).get()
+        XCTAssertEqual(store.gearItems(for: .soap).count, 1)
+        XCTAssertEqual(store.gearItems(for: .soap).first?.soapBase, "Base")
+        XCTAssertEqual(store.gearItems(for: .soap).first?.scentNotes, "Cedar")
+        try store.undoLastOverrideChange().get()
+        XCTAssertEqual(store.gearItems(for: .soap), items)
+    }
+
+    func testWishlistEligibilityAndStatusSections() throws {
+        for category in GearCategory.allCases {
+            XCTAssertTrue(GearStatus.options(for: category).contains(.wishlist))
+            let entries = category == .soap ? [JournalEntry(id: "used", date: "2026-01-01",
+                fields: [JournalField(label: "剃须皂", value: "Wanted")])] : []
+            let db = JournalDatabase(entries: entries, overrides: ["\(category.rawValue)|wanted": GearOverride(brand: "A", name: "Wanted", status: .wishlist)])
+            let items = GearCatalogService.gearItems(for: category, in: db)
+            let wanted = try XCTUnwrap(items.first)
+            XCTAssertEqual(wanted.status, .wishlist)
+            if category == .soap { XCTAssertEqual(wanted.count, 1) }
+            XCTAssertFalse(wanted.isEligibleForNeglectedRanking)
+            XCTAssertTrue(GearCatalogService.eligibleDrawItems(in: items, category: category).isEmpty)
+            if category == .razor || category == .blade || category == .brush {
+                let sections = try XCTUnwrap(GearOrdering.typeSections(for: items, category: category))
+                XCTAssertEqual(sections.flatMap(\.items), items)
+            }
+        }
+    }
+
     func testS10AndR03SameNameDifferentSpecProtectedFromMerge() throws {
         let (store, dir) = try makeTempStore()
         defer { try? FileManager.default.removeItem(at: dir) }

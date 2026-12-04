@@ -17,6 +17,10 @@ struct GearEditorSheet: View {
     @State private var fullName: String = ""
     @State private var status: GearStatus = .active
     @State private var isPending: Bool = false
+    @State private var soapBase = ""
+    @State private var scentNotes = ""
+    @State private var editedSoapBase = false
+    @State private var editedScentNotes = false
     @State private var isSample: Bool = false
 
     // 剃须刀字段
@@ -238,6 +242,21 @@ struct GearEditorSheet: View {
                                     .textFieldStyle(.roundedBorder)
                             }
 
+                            if category == .soap {
+                                TextField(L10n.t("皂基（可选）", "Soap base (optional)"), text: Binding(
+                                    get: { soapBase }, set: { soapBase = $0; editedSoapBase = true }
+                                ))
+                            }
+                            if category.supportsSample {
+                                TextField(L10n.t("香调（可选）", "Scent notes (optional)"), text: Binding(
+                                    get: { scentNotes }, set: { scentNotes = $0; editedScentNotes = true }
+                                ))
+                            }
+                            if status == .wishlist {
+                                Button(category == .blade ? L10n.t("转为有库存", "Mark in stock") : L10n.t("转为在用", "Mark active")) {
+                                    status = GearStatus.normalized(nil, for: category)
+                                }
+                            }
                             HStack(spacing: 20) {
                                 Picker(L10n.t("状态", "Status"), selection: $status) {
                                     ForEach(GearStatus.options(for: category)) { s in
@@ -651,6 +670,8 @@ struct GearEditorSheet: View {
         fullName = item.name
         status = GearStatus.normalized(item.status, for: item.category)
         isPending = item.isPending
+        soapBase = item.soapBase ?? ""
+        scentNotes = item.scentNotes ?? ""
         isSample = item.isSample
         razorType = item.razorType ?? .de
         isAdjustable = item.isAdjustable
@@ -709,6 +730,12 @@ struct GearEditorSheet: View {
         if let bm = res.brushMaterial, (!protectExistingValues || brushMaterial == nil) { brushMaterial = bm }
         if let tr = res.badgerTreatment, (!protectExistingValues || badgerTreatment == nil) { badgerTreatment = tr }
         if let bb = res.badgerBand, (!protectExistingValues || badgerBand == nil) { badgerBand = bb }
+        if soapBase.isEmpty, !editedSoapBase, item?.soapBaseCleared != true {
+            soapBase = res.soapBase ?? ""
+        }
+        if scentNotes.isEmpty, !editedScentNotes, item?.scentNotesCleared != true {
+            scentNotes = res.scentNotes ?? ""
+        }
         applyString(res.knotSize, to: &knotSize)
         if let sh = res.knotShape, (!protectExistingValues || knotShape == nil) { knotShape = sh }
         if res.confidence < 0.72 {
@@ -745,6 +772,10 @@ struct GearEditorSheet: View {
             brushMaterial: category == .brush ? brushMaterial : nil,
             badgerTreatment: category == .brush && brushMaterial == .badger ? badgerTreatment : nil,
             badgerBand: category == .brush && brushMaterial == .badger ? badgerBand : nil,
+            soapBase: soapBase,
+            soapBaseCleared: editedSoapBase || item?.soapBaseCleared == true ? true : nil,
+            scentNotes: scentNotes,
+            scentNotesCleared: editedScentNotes || item?.scentNotesCleared == true ? true : nil,
             knotSize: category == .brush && !knotSize.trimmingCharacters(in: .whitespaces).isEmpty ? knotSize.trimmingCharacters(in: .whitespaces) : nil,
             knotShape: category == .brush ? knotShape : nil,
             isSample: (category.supportsSample && isSample) ? true : nil,

@@ -48,7 +48,7 @@ enum ShaveTheme {
         switch status {
         case .active, .inStock:
             return cardBackground(scheme)
-        case .borrowed:
+        case .borrowed, .wishlist:
             return scheme == .dark
                 ? Color(red: 0.135, green: 0.165, blue: 0.215)
                 : Color(red: 0.945, green: 0.968, blue: 0.996)
@@ -64,7 +64,7 @@ enum ShaveTheme {
             return amber.opacity(scheme == .dark ? 0.62 : 0.56)
         }
         switch status {
-        case .borrowed:
+        case .borrowed, .wishlist:
             return slate.opacity(scheme == .dark ? 0.42 : 0.34)
         case .sold, .outOfStock:
             return scheme == .dark ? Color.white.opacity(0.07) : Color.black.opacity(0.065)
@@ -104,7 +104,7 @@ enum ShaveTheme {
     static func statusColor(for status: GearStatus) -> Color {
         switch status {
         case .active, .inStock: return forest
-        case .borrowed: return slate
+        case .borrowed, .wishlist: return slate
         case .sold, .outOfStock: return .secondary
         }
     }

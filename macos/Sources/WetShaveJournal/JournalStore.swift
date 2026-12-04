@@ -697,6 +697,8 @@ final class JournalStore: ObservableObject {
             if let bm = res.brushMaterial { updated.brushMaterial = bm }
             if let bt = res.badgerTreatment { updated.badgerTreatment = bt }
             if let bb = res.badgerBand { updated.badgerBand = bb }
+            if updated.soapBase == nil, updated.soapBaseCleared != true { updated.soapBase = res.soapBase }
+            if updated.scentNotes == nil, updated.scentNotesCleared != true { updated.scentNotes = res.scentNotes }
             if let ks = res.knotSize { updated.knotSize = ks }
             if let sh = res.knotShape { updated.knotShape = sh }
             updated.recognizedSource = res.sourceSummary

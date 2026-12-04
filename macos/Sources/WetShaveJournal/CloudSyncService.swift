@@ -975,6 +975,7 @@ enum CloudSyncService {
         let winnerHasExplicitTime = SyncTimestamp.parseISO8601EpochMillis(winner["updatedAt"] as? String) != nil
         for (k, v) in loser {
             if k == "updatedAt" { continue }
+            if (k == "soapBase" || k == "scentNotes"), winner[k] is NSNull { continue }
             let winnerMissing: Bool
             if let existing = winner[k] {
                 if let str = existing as? String, str.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -989,7 +990,7 @@ enum CloudSyncService {
                 "brand", "name", "model", "razorType", "isAdjustable", "isSlant",
                 "material", "plateType", "gapOrSpec", "bladeType", "handleBrand",
                 "knotBrand", "brushMaterial", "badgerTreatment", "badgerBand",
-                "knotSize", "knotShape", "isSample", "status", "notes",
+                "knotSize", "knotShape", "soapBase", "scentNotes", "isSample", "status", "notes",
                 "recognizedSource", "isManuallyConfirmed", "updatedAt"
             ].contains(k)
 

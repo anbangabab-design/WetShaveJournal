@@ -406,6 +406,14 @@ enum GearCatalogService {
         if dst.brushMaterial == nil, let bm = src.brushMaterial { dst.brushMaterial = bm }
         if dst.badgerTreatment == nil, let tr = src.badgerTreatment { dst.badgerTreatment = tr }
         if dst.badgerBand == nil, let bb = src.badgerBand { dst.badgerBand = bb }
+        if dst.soapBase == nil, dst.soapBaseCleared != true {
+            dst.soapBase = src.soapBase
+            dst.soapBaseCleared = src.soapBaseCleared
+        }
+        if dst.scentNotes == nil, dst.scentNotesCleared != true {
+            dst.scentNotes = src.scentNotes
+            dst.scentNotesCleared = src.scentNotesCleared
+        }
         if dst.knotSize == nil, let ks = src.knotSize { dst.knotSize = ks }
         if dst.knotShape == nil, let sh = src.knotShape { dst.knotShape = sh }
         if dst.isSample != true, src.isSample == true { dst.isSample = true }
@@ -445,6 +453,10 @@ enum GearCatalogService {
                 brushMaterial: agg.override.brushMaterial,
                 badgerTreatment: agg.override.badgerTreatment,
                 badgerBand: agg.override.badgerBand,
+                soapBase: category == .soap ? agg.override.soapBase : nil,
+                soapBaseCleared: category == .soap ? agg.override.soapBaseCleared : nil,
+                scentNotes: category.supportsSample ? agg.override.scentNotes : nil,
+                scentNotesCleared: category.supportsSample ? agg.override.scentNotesCleared : nil,
                 knotSize: agg.override.knotSize,
                 knotShape: agg.override.knotShape,
                 isSample: agg.override.isSample ?? false,
@@ -693,7 +705,7 @@ enum GearCatalogService {
         let headers = [
             "分类", "品牌", "手柄品牌", "型号", "完整名称", "使用次数", "最近使用",
             "状态", "小样", "待确认", "刀型", "可调刀", "Slant斜头", "剃须刀材质", "底板形制",
-            "刀隙/版本", "刀片类型", "刷毛材质", "獾毛处理", "獾毛段数", "结径", "毛型", "备注"
+            "刀隙/版本", "刀片类型", "刷毛材质", "獾毛处理", "獾毛段数", "结径", "毛型", "备注", "皂基", "香调"
         ]
         var lines: [String] = [headers.map(csvEscape).joined(separator: ",")]
         for cat in GearCategory.allCases {
@@ -721,7 +733,9 @@ enum GearCatalogService {
                     item.badgerBand?.rawValue ?? "",
                     item.knotSize ?? "",
                     item.knotShape?.rawValue ?? "",
-                    item.notes ?? ""
+                    item.notes ?? "",
+                    item.soapBase ?? "",
+                    item.scentNotes ?? ""
                 ]
                 lines.append(row.map(csvEscape).joined(separator: ","))
             }

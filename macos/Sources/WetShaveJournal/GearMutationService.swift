@@ -77,6 +77,12 @@ enum GearMutationService {
         normalizedOverride.updatedAt = SyncTimestamp.nowISO8601()
         let newNormKey = "\(category.rawValue)|\(GearKnowledgeBase.normalizeKey(normalizedOverride.name))"
         let targetKeys = rawKeys.isEmpty ? [newNormKey] : rawKeys
+        if category == .soap, normalizedOverride.soapBase == nil, targetKeys.contains(where: {
+            db.overrides[$0]?.soapBase != nil || db.overrides[$0]?.soapBaseCleared == true
+        }) { normalizedOverride.soapBaseCleared = true }
+        if category.supportsSample, normalizedOverride.scentNotes == nil, targetKeys.contains(where: {
+            db.overrides[$0]?.scentNotes != nil || db.overrides[$0]?.scentNotesCleared == true
+        }) { normalizedOverride.scentNotesCleared = true }
         for key in targetKeys {
             candidate.overrides[key] = normalizedOverride
             if clearPending {
@@ -172,7 +178,19 @@ enum GearMutationService {
             GearOverride.from(item: target),
             category: target.category
         )
+        if targetOverride.soapBase == nil, targetOverride.soapBaseCleared != true {
+            targetOverride.soapBase = source.soapBase
+            targetOverride.soapBaseCleared = source.soapBaseCleared
+        }
+        if targetOverride.scentNotes == nil, targetOverride.scentNotesCleared != true {
+            targetOverride.scentNotes = source.scentNotes
+            targetOverride.scentNotesCleared = source.scentNotesCleared
+        }
         targetOverride.updatedAt = SyncTimestamp.nowISO8601()
+        if targetOverride.soapBase != target.soapBase || targetOverride.soapBaseCleared != target.soapBaseCleared
+            || targetOverride.scentNotes != target.scentNotes || targetOverride.scentNotesCleared != target.scentNotesCleared {
+            for key in target.rawKeys { candidate.overrides[key] = targetOverride }
+        }
         for key in source.rawKeys {
             candidate.overrides[key] = targetOverride
             candidate.pending.removeAll { $0 == key }
@@ -489,6 +507,14 @@ enum GearMutationService {
             }
 
             var ov = GearSanitizer.sanitizeOverride(u.proposed, category: u.item.category)
+            if liveItem.soapBase != nil || liveItem.soapBaseCleared == true {
+                ov.soapBase = liveItem.soapBase
+                ov.soapBaseCleared = liveItem.soapBaseCleared
+            }
+            if liveItem.scentNotes != nil || liveItem.scentNotesCleared == true {
+                ov.scentNotes = liveItem.scentNotes
+                ov.scentNotesCleared = liveItem.scentNotesCleared
+            }
             ov.updatedAt = SyncTimestamp.nowISO8601()
             let targetKeys = liveItem.rawKeys.isEmpty ? [liveItem.canonicalKey] : liveItem.rawKeys
             for key in targetKeys {

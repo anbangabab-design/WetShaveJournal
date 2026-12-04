@@ -24,7 +24,7 @@ private struct ImportError: LocalizedError {
 
 enum GearImportService {
     typealias Fields = [String: String]
-    static let csvTemplate = "category,brand,model,name,material,status,notes\r\nrazor,Example,Model A,Example Model A,不锈钢,active,\r\n"
+    static let csvTemplate = "category,brand,model,name,material,status,notes,soapBase,scentNotes\r\nrazor,Example,Model A,Example Model A,不锈钢,active,,,\r\n"
     static let jsonTemplate = """
     [{"category":"razor","brand":"Example","model":"Model A","name":"Example Model A","material":"不锈钢","status":"active"}]
     """
@@ -173,6 +173,8 @@ enum GearImportService {
             brushMaterial: option(value("brushMaterial","刷毛","刷毛材质"), BrushMaterial.self, { $0.displayName }),
             badgerTreatment: option(value("badgerTreatment","獾毛处理"), BadgerTreatment.self, { $0.displayName }),
             badgerBand: option(value("badgerBand","獾毛段数"), BadgerBand.self, { $0.displayName }),
+            soapBase: value("soapBase", "皂基"),
+            scentNotes: value("scentNotes", "香调"),
             knotSize: value("knotSize","结径"),
             knotShape: option(value("knotShape","毛型"), BrushKnotShape.self, { $0.displayName }),
             isSample: flag(value("isSample","小样")),

@@ -187,7 +187,8 @@ enum GearOrdering {
         var sections: [GearTypeSection] = []
         let activeBucket = sorted.filter { $0.status.searchPriority == 0 }
         let borrowedBucket = sorted.filter { $0.status.searchPriority == 1 }
-        let retiredBucket = sorted.filter { $0.status.searchPriority == 2 }
+        let retiredBucket = sorted.filter { $0.status == .sold || $0.status == .outOfStock }
+        let wishlist = sorted.filter { $0.status == .wishlist }
 
         sections.append(contentsOf: groupBySpec(activeBucket, idPrefix: "active"))
         if !borrowedBucket.isEmpty {
@@ -206,6 +207,9 @@ enum GearOrdering {
                 title: retiredTitle,
                 items: retiredBucket
             ))
+        }
+        if !wishlist.isEmpty {
+            sections.append(GearTypeSection(id: "status|wishlist", title: GearStatus.wishlist.displayName, items: wishlist))
         }
         return sections
     }
@@ -823,7 +827,7 @@ struct ComboRazorOption: Identifiable, Hashable {
     let validResultCount: Int
 
     var isInactive: Bool {
-        status == .sold || status == .outOfStock
+        status.searchPriority >= 2
     }
 }
 
