@@ -53,6 +53,7 @@ struct GearLibraryView: View {
     @State private var itemToDelete: GearItem? = nil
     @State private var showNewGearSheet: Bool = false
     @State private var showAIAuditSheet: Bool = false
+    @State private var showPhotoInboxSheet: Bool = false
     @State private var lightboxPresentation: PhotoLightboxPresentation? = nil
 
     private var rawItems: [GearItem] {
@@ -270,6 +271,16 @@ struct GearLibraryView: View {
                     .pickerStyle(.segmented)
                     .labelsHidden()
                     .frame(width: 136)
+
+                    Button {
+                        showPhotoInboxSheet = true
+                    } label: {
+                        Label(L10n.t("批量配图", "Batch Photos"), systemImage: "photo.stack")
+                            .font(.system(size: 14, weight: .medium))
+                    }
+                    .buttonStyle(.bordered)
+                    .disabled(store.isReadOnlyProtected)
+                    .help(L10n.t("打开 PhotoInbox 批量配图工作台", "Open PhotoInbox Batch Photo Workbench"))
 
                     Button {
                         showAIAuditSheet = true
@@ -573,6 +584,13 @@ struct GearLibraryView: View {
         .sheet(isPresented: $showAIAuditSheet) {
             AIHealthCheckSheet(initialCategory: selectedCategory)
                 .environmentObject(store)
+        }
+        .sheet(isPresented: $showPhotoInboxSheet) {
+            PhotoInboxWorkbenchSheet(
+                dataDirectoryURL: store.dataDirectoryURL,
+                photoStorage: store.photoStorage
+            )
+            .environmentObject(store)
         }
         .sheet(item: $lightboxPresentation) { presentation in
             PhotoLightboxView(presentation: presentation)

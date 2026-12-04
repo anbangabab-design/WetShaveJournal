@@ -12,6 +12,7 @@ struct SettingsView: View {
     @State private var aiTestResult: (ok: Bool, message: String)? = nil
     @State private var showGearImport = false
     @State private var showBatchLogoFinder: Bool = false
+    @State private var showPhotoInboxWorkbench: Bool = false
 
     private var appIconImage: NSImage {
         if let icnsPath = Bundle.main.path(forResource: "AppIcon", ofType: "icns"),
@@ -286,6 +287,14 @@ struct SettingsView: View {
                                 showGearImport = true
                             } label: {
                                 Label(L10n.t("导入装备库", "Import Gear Library"), systemImage: "square.and.arrow.down")
+                            }
+                            .buttonStyle(.bordered)
+                            .disabled(store.isReadOnlyProtected)
+
+                            Button {
+                                showPhotoInboxWorkbench = true
+                            } label: {
+                                Label(L10n.t("批量配图工作台 (PhotoInbox)", "Batch Photo Workbench"), systemImage: "photo.stack")
                             }
                             .buttonStyle(.bordered)
                             .disabled(store.isReadOnlyProtected)
@@ -613,6 +622,13 @@ struct SettingsView: View {
         .sheet(isPresented: $showBatchLogoFinder) {
             AIBatchLogoFinderSheet()
                 .environmentObject(store)
+        }
+        .sheet(isPresented: $showPhotoInboxWorkbench) {
+            PhotoInboxWorkbenchSheet(
+                dataDirectoryURL: store.dataDirectoryURL,
+                photoStorage: store.photoStorage
+            )
+            .environmentObject(store)
         }
     }
 

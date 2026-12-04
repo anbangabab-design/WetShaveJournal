@@ -50,8 +50,36 @@ enum AIClientError: LocalizedError {
     case visionNotSupported
     case invalidResponse
     case cancelled
-    case httpError(statusCode: Int, message: String)
+    case httpError(statusCode: Int, message: String, retryAfterSeconds: TimeInterval? = nil)
     case transportError(code: Int, message: String)
+
+    var isTimeoutError: Bool {
+        switch self {
+        case .transportError(let code, _):
+            return code == URLError.timedOut.rawValue || code == NSURLErrorTimedOut
+        case .httpError(let statusCode, _, _):
+            return statusCode == 408 || statusCode == 504
+        default:
+            return false
+        }
+    }
+
+    var isRateLimitError: Bool {
+        if case .httpError(let statusCode, _, _) = self {
+            return statusCode == 429
+        }
+        return false
+    }
+
+    var retryAfterDelay: TimeInterval? {
+        guard case .httpError(let statusCode, let message, let headerSeconds) = self, statusCode == 429 else {
+            return nil
+        }
+        if let headerSeconds, headerSeconds > 0 {
+            return headerSeconds
+        }
+        return AIClient.parseRetryDelayHint(from: message)
+    }
 
     var errorDescription: String? {
         switch self {
@@ -70,7 +98,7 @@ enum AIClientError: LocalizedError {
             return L10n.t("AI 接口返回了无法解析的响应", "AI API returned an unparseable response")
         case .cancelled:
             return L10n.t("AI 请求已取消", "AI request cancelled")
-        case .httpError(let code, let message):
+        case .httpError(let code, let message, _):
             return message.isEmpty ? "HTTP \(code)" : message
         case .transportError(_, let message):
             return message
@@ -322,7 +350,8 @@ struct AIClient: Sendable {
             }
             let rawMsg = Self.extractAPIErrorMessage(from: data) ?? "HTTP \(http.statusCode)"
             let safeMsg = KeychainStore.redactSecret(key, in: rawMsg)
-            throw AIClientError.httpError(statusCode: http.statusCode, message: safeMsg)
+            let retryAfter = Self.parseRetryAfterHeader(http.value(forHTTPHeaderField: "Retry-After"))
+            throw AIClientError.httpError(statusCode: http.statusCode, message: safeMsg, retryAfterSeconds: retryAfter)
         }
 
         guard let envelope = try? JSONDecoder().decode(ChatCompletionResponseEnvelope.self, from: data),
@@ -443,5 +472,38 @@ struct AIClient: Sendable {
             if let m = decoded.message, !m.isEmpty { return String(m.prefix(160)) }
         }
         return nil
+    }
+
+    static func parseRetryAfterHeader(_ headerValue: String?, now: Date = Date()) -> TimeInterval? {
+        guard let raw = headerValue?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else {
+            return nil
+        }
+        if let seconds = Double(raw), seconds > 0 {
+            return min(120, max(1, seconds))
+        }
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = TimeZone(secondsFromGMT: 0)
+        for format in ["EEE, dd MMM yyyy HH:mm:ss zzz", "EEEE, dd-MMM-yy HH:mm:ss zzz", "EEE MMM d HH:mm:ss yyyy"] {
+            formatter.dateFormat = format
+            if let targetDate = formatter.date(from: raw) {
+                let delta = targetDate.timeIntervalSince(now)
+                if delta > 0 { return min(120, max(1, delta)) }
+            }
+        }
+        return nil
+    }
+
+    static func parseRetryDelayHint(from message: String) -> TimeInterval? {
+        let pattern = #"(?:retry|try again)[^0-9]{0,20}(\d+(?:\.\d+)?)\s*(?:s|sec|seconds|秒)"#
+        guard let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) else { return nil }
+        let range = NSRange(message.startIndex..., in: message)
+        guard let match = regex.firstMatch(in: message, range: range),
+              let numRange = Range(match.range(at: 1), in: message),
+              let seconds = Double(message[numRange]),
+              seconds > 0 else {
+            return nil
+        }
+        return min(120, max(1, seconds))
     }
 }

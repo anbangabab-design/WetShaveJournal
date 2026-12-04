@@ -6,6 +6,13 @@ enum PhotoAvailability: Equatable, Sendable {
     case pendingSync
 }
 
+struct GearPhotoBatchBinding: Sendable {
+    let item: GearItem
+    let hash: String
+    let jpegData: Data
+    let replaceExistingCover: Bool
+}
+
 /// 应用主状态协调器（R01）：
 /// - 负责 SwiftUI 可观察状态、统一事务提交、版本号驱动缓存失效（R02 / R04）
 /// - 持久化、备忘录同步、器材聚合、器材变更规划与统计计算已全部下沉至可独立测试的服务模块
@@ -809,6 +816,54 @@ final class JournalStore: ObservableObject {
             if wrotePhotos {
                 photoReloadToken &+= 1
             }
+            return .success(())
+        } catch {
+            showToast(error.localizedDescription, isLoading: false)
+            return .failure(error)
+        }
+    }
+
+    /// 批量将多张已复核实拍照片一次性落盘并通过写入协调器原子提交 `photoAttachments` 引用
+    @discardableResult
+    func commitGearPhotoBindings(_ bindings: [GearPhotoBatchBinding]) -> Result<Void, Error> {
+        guard !bindings.isEmpty else { return .success(()) }
+        let staged = bindings.map { (hash: $0.hash, data: $0.jpegData) }
+        let wrotePhotos: Bool
+        do {
+            wrotePhotos = try persistStagedPhotos(staged)
+        } catch {
+            showToast(error.localizedDescription, isLoading: false)
+            return .failure(error)
+        }
+
+        var candidate = database
+        var attachments = candidate.photoAttachments ?? PhotoAttachments()
+        var didChange = false
+
+        for binding in bindings {
+            let keys = binding.item.rawKeys.isEmpty ? [binding.item.canonicalKey] : binding.item.rawKeys
+            if attachments.groupIDs(category: binding.item.category, keys: keys).count > 1 {
+                attachments.reconcile(in: candidate)
+            }
+            let existingCover = attachments.gearPhotoSet(category: binding.item.category, keys: keys).effectiveCover
+            let desiredCover: String? = (binding.replaceExistingCover || existingCover == nil) ? binding.hash : nil
+            let patch = PhotoAttachmentPatch(addedHashes: [binding.hash], coverHash: desiredCover)
+            if attachments.applyGearPatch(patch, category: binding.item.category, keys: keys) {
+                didChange = true
+            }
+        }
+
+        guard didChange else {
+            if wrotePhotos {
+                photoReloadToken &+= 1
+            }
+            return .success(())
+        }
+
+        candidate.photoAttachments = attachments
+        do {
+            try commit(candidate, createBackup: false)
+            photoReloadToken &+= 1
             return .success(())
         } catch {
             showToast(error.localizedDescription, isLoading: false)
