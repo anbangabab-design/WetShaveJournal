@@ -51,6 +51,7 @@ final class UpdateService: NSObject, ObservableObject {
     private var activeDownloadAsset: GitHubReleaseAsset?
     private var activeStagingURL: URL?
     private var shouldQuitAfterOpening: (() -> Bool)?
+    private var quitAfterSheetDismissal: (() -> Void)?
 
     init(
         transport: UpdateNetworkTransport = URLSessionUpdateTransport(),
@@ -100,7 +101,7 @@ final class UpdateService: NSObject, ObservableObject {
     // MARK: - 检查更新（API 主流程 + 独立 HTML 降级）
 
     func checkForUpdates(manual: Bool, presentAlertOnNoUpdate: Bool = false) async {
-        guard !isChecking, !downloadState.isBusy else { return }
+        guard !isChecking, !downloadState.isBusy, quitAfterSheetDismissal == nil else { return }
         isChecking = true
         if manual {
             statusMessage = nil
@@ -144,7 +145,7 @@ final class UpdateService: NSObject, ObservableObject {
             }
         }
 
-        guard !downloadState.isBusy else { return }
+        guard !downloadState.isBusy, quitAfterSheetDismissal == nil else { return }
         let currentVersion = currentVersionProvider()
         if UpdateReleaseParser.isNewerVersion(release.version, than: currentVersion) {
             if !manual && release.version == ignoredVersion {
@@ -385,10 +386,19 @@ final class UpdateService: NSObject, ObservableObject {
         availableRelease = nil
     }
 
+    func updateSheetDidDismiss() {
+        guard let quit = quitAfterSheetDismissal else {
+            cancelDownload()
+            return
+        }
+        quitAfterSheetDismissal = nil
+        quit()
+    }
+
     /// 启动安全下载：禁止并行重复下载；若缺少可信 SHA-256（如网页降级）先尝试通过 API 或同 Release 的 SHA256SUMS.txt 恢复摘要，仍缺失则阻止自动打开并引导前往 Release 页
     @discardableResult
     func startDownload(for release: GitHubReleaseInfo, shouldQuitAfterOpening: @escaping () -> Bool) -> Task<Void, Never>? {
-        guard !downloadState.isBusy else { return nil }
+        guard !downloadState.isBusy, quitAfterSheetDismissal == nil else { return nil }
         downloadState = .preparing
 
         downloadPreparationTask = Task { [weak self] in
@@ -494,6 +504,7 @@ final class UpdateService: NSObject, ObservableObject {
         activeDownloadRelease = nil
         activeDownloadAsset = nil
         shouldQuitAfterOpening = nil
+        quitAfterSheetDismissal = nil
         cleanupStagingFile()
         if downloadState.isBusy {
             downloadState = .idle
@@ -546,18 +557,41 @@ final class UpdateService: NSObject, ObservableObject {
         let opened = await opening.value
         guard !opening.isCancelled else { return }
         installerOpeningTask = nil
-        if opened, shouldQuitAfterOpening?() == false {
-            downloadState = .waitingForBackgroundWork(fileURL: fileURL, sha256Hex: sha256Hex, installerOpened: true)
-            return
-        }
-        downloadState = .completed(fileURL: fileURL, sha256Hex: sha256Hex, installerOpened: opened)
-        if opened, shouldQuitAfterOpening != nil {
-            applicationTerminator()
+        if opened, let shouldQuitAfterOpening {
+            quitForInstallation(at: fileURL, sha256Hex: sha256Hex, canQuit: shouldQuitAfterOpening)
+        } else {
+            downloadState = .completed(fileURL: fileURL, sha256Hex: sha256Hex, installerOpened: opened)
         }
     }
 
+    private func quitForInstallation(at fileURL: URL, sha256Hex: String, canQuit: @escaping () -> Bool) {
+        let waiting = UpdateDownloadState.waitingForBackgroundWork(fileURL: fileURL, sha256Hex: sha256Hex, installerOpened: true)
+        guard canQuit() else {
+            downloadState = waiting
+            return
+        }
+
+        downloadState = .completed(fileURL: fileURL, sha256Hex: sha256Hex, installerOpened: true)
+        guard let release = availableRelease else {
+            applicationTerminator()
+            return
+        }
+
+        // AppKit can refuse to quit while the update sheet is still attached.
+        quitAfterSheetDismissal = { [weak self] in
+            guard let self else { return }
+            if canQuit() {
+                self.applicationTerminator()
+            } else {
+                self.downloadState = waiting
+                self.availableRelease = release
+            }
+        }
+        availableRelease = nil
+    }
+
     func openInstallerAndQuitIfReady(_ canQuit: @escaping () -> Bool) async {
-        guard canQuit() else { return }
+        guard quitAfterSheetDismissal == nil, canQuit() else { return }
         switch downloadState {
         case let .waitingForBackgroundWork(fileURL, sha256Hex, installerOpened),
              let .completed(fileURL, sha256Hex, installerOpened):
@@ -574,8 +608,7 @@ final class UpdateService: NSObject, ObservableObject {
         canQuit: @escaping () -> Bool
     ) async {
         if installerOpened {
-            downloadState = .completed(fileURL: fileURL, sha256Hex: sha256Hex, installerOpened: true)
-            applicationTerminator()
+            quitForInstallation(at: fileURL, sha256Hex: sha256Hex, canQuit: canQuit)
             return
         }
         guard (try? UpdateSecurityPolicy.sha256Hex(ofFileAt: fileURL)) == sha256Hex else {

@@ -2,16 +2,19 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
-VERSION="1.4.6.1"
+VERSION="1.4.6.2"
 BUNDLE_SHORT_VERSION="$(cut -d. -f1-3 <<< "$VERSION")"
-BUILD_NUM="25"
+BUILD_NUM="26"
 APP_NAME="WetShaveJournal"
 ARCH_TAG="arm64"
 STAGE_DIR="/tmp/WetShaveJournal_stage"
 DMG_STAGE_DIR="/tmp/WetShaveJournal_dmg_stage"
 APP="${STAGE_DIR}/${APP_NAME}.app"
 SYS_APP="/Applications/${APP_NAME}.app"
-DRIVE_BACKUP_DIR="$(dirname "$SCRIPT_DIR")/WetShaveJournal_Backup"
+DRIVE_BACKUP_DIR="$(dirname "$(dirname "$SCRIPT_DIR")")/Backup"
+if [ ! -d "$DRIVE_BACKUP_DIR" ]; then
+  DRIVE_BACKUP_DIR="$(dirname "$SCRIPT_DIR")/WetShaveJournal_Backup"
+fi
 if [ -d "$DRIVE_BACKUP_DIR" ]; then
   OUTPUT_APP_DIR="${WSJ_OUTPUT_APP_DIR:-$DRIVE_BACKUP_DIR/App}"
   OUTPUT_REL_DIR="${WSJ_OUTPUT_REL_DIR:-$DRIVE_BACKUP_DIR/Releases}"

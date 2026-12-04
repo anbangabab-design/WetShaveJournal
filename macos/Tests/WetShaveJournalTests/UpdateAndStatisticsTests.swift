@@ -110,6 +110,26 @@ final class UpdateAndStatisticsTests: XCTestCase {
         await service.openInstallerAndQuitIfReady { !backgroundWorkInProgress }
         XCTAssertEqual(events, ["open", "quit"])
 
+        events.removeAll()
+        backgroundWorkStartsOnOpen = false
+        service.availableRelease = release
+        let installerWithSheet = try await finalize(payload, canQuit: true).get()
+        XCTAssertNil(service.availableRelease)
+        XCTAssertEqual(events, ["open"])
+
+        backgroundWorkInProgress = true
+        service.updateSheetDidDismiss()
+        XCTAssertEqual(service.availableRelease, release)
+        XCTAssertEqual(service.downloadState, .waitingForBackgroundWork(fileURL: installerWithSheet, sha256Hex: sha, installerOpened: true))
+        XCTAssertEqual(events, ["open"])
+
+        backgroundWorkInProgress = false
+        await service.openInstallerAndQuitIfReady { !backgroundWorkInProgress }
+        XCTAssertNil(service.availableRelease)
+        XCTAssertEqual(events, ["open"])
+        service.updateSheetDidDismiss()
+        XCTAssertEqual(events, ["open", "quit"])
+
         let openingStarted = expectation(description: "Installer is mounting")
         var finishOpening: CheckedContinuation<Bool, Never>?
         let pendingOpen = UpdateService(

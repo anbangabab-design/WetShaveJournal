@@ -39,6 +39,7 @@ struct ContentView: View {
     @State private var selectedTab: AppTab = .journal
     @State private var journalEntryToReveal: String?
     @State private var journalFilters = JournalFilters()
+    @State private var collapsedBrandsByCategory: [GearCategory: Set<String>] = [:]
     @State private var columnVisibility: NavigationSplitViewVisibility = .automatic
     @State private var lastObservedWindowWidth: CGFloat = 0
     @State private var showNewEntrySheet = false
@@ -151,10 +152,13 @@ struct ContentView: View {
                                 showNewEntrySheet = true
                             })
                         case .gear:
-                            GearLibraryView(onOpenJournalEntry: { entryID in
-                                journalEntryToReveal = entryID
-                                selectedTab = .journal
-                            })
+                            GearLibraryView(
+                                collapsedBrandsByCategory: $collapsedBrandsByCategory,
+                                onOpenJournalEntry: { entryID in
+                                    journalEntryToReveal = entryID
+                                    selectedTab = .journal
+                                }
+                            )
                         case .randomDraw:
                             RandomDrawView(onRecordSOTD: { draft in
                                 newEntryDraft = draft
@@ -261,7 +265,11 @@ struct ContentView: View {
             EntryEditorSheet(editingEntry: nil, draft: newEntryDraft)
                 .environmentObject(store)
         }
-        .sheet(item: $updateService.availableRelease, onDismiss: updateService.cancelDownload) { release in
+        .sheet(item: $updateService.availableRelease, onDismiss: {
+            Task { @MainActor in
+                updateService.updateSheetDidDismiss()
+            }
+        }) { release in
             UpdateSheetView(release: release)
                 .environmentObject(updateService)
                 .environmentObject(store)

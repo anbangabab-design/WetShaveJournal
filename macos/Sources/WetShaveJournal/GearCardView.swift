@@ -261,7 +261,12 @@ struct GearUsageHistoryPopover<Usage: Identifiable, RowLabel: View>: View where 
     let onSelect: (String) -> Void
     @ViewBuilder let rowLabel: (Usage) -> RowLabel
 
+    @State private var measuredContentHeight: CGFloat = 0
+
     var body: some View {
+        let estimatedHeight = CGFloat(history.count) * rowHeight
+        let resolvedHeight = min(272, max(estimatedHeight, measuredContentHeight))
+
         VStack(alignment: .leading, spacing: 10) {
             Text(title)
                 .font(.headline)
@@ -290,8 +295,17 @@ struct GearUsageHistoryPopover<Usage: Identifiable, RowLabel: View>: View where 
                         .buttonStyle(.plain)
                     }
                 }
+                .background(
+                    GeometryReader { geo in
+                        Color.clear
+                            .onAppear { measuredContentHeight = geo.size.height }
+                            .onChange(of: geo.size.height) { _, newHeight in
+                                measuredContentHeight = newHeight
+                            }
+                    }
+                )
             }
-            .frame(height: min(272, CGFloat(history.count) * rowHeight))
+            .frame(height: resolvedHeight)
         }
         .padding(14)
         .frame(width: preferredWidth)

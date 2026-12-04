@@ -296,4 +296,26 @@ final class CloudSyncTests: XCTestCase {
         XCTAssertEqual(reloaded.entries.count, 1)
         XCTAssertEqual(reloaded.entries[0].id, "local-1")
     }
+
+    func testCanQuitForUpdateWaitsForDebouncedCloudSync() async throws {
+        let localDir = try makeTempDir("quit_debounce_local")
+        let cloudDir = try makeTempDir("quit_debounce_cloud")
+        defer {
+            try? FileManager.default.removeItem(at: localDir)
+            try? FileManager.default.removeItem(at: cloudDir)
+        }
+
+        let store = JournalStore(dataDirectoryURL: localDir, loadUserPreferences: false)
+        store.cloudSyncDirectoryPath = cloudDir.path
+        XCTAssertTrue(store.canQuitForUpdate)
+
+        store.scheduleDebouncedCloudSync()
+        XCTAssertTrue(store.hasPendingCloudSync)
+        XCTAssertFalse(store.canQuitForUpdate)
+
+        let result = await store.syncWithCloudDirectory(manual: false)
+        XCTAssertTrue(result.status == .synced || result.status == .upToDate)
+        XCTAssertFalse(store.hasPendingCloudSync)
+        XCTAssertTrue(store.canQuitForUpdate)
+    }
 }

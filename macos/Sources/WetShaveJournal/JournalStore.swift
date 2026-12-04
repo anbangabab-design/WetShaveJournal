@@ -59,11 +59,12 @@ final class JournalStore: ObservableObject {
 
     @Published var cloudSyncDirectoryPath: String = ""
     @Published var isCloudSyncing: Bool = false
+    @Published private(set) var hasPendingCloudSync: Bool = false
     @Published var lastCloudSyncAt: String? = nil
     @Published var lastCloudSyncResult: CloudSyncResult? = nil
 
     var canQuitForUpdate: Bool {
-        !isSyncing && !isCloudSyncing && !isRecognizingBatch
+        !isSyncing && !isCloudSyncing && !hasPendingCloudSync && !isRecognizingBatch
     }
 
     private var hasPerformedStartupCloudSync: Bool = false
@@ -797,6 +798,7 @@ final class JournalStore: ObservableObject {
         cloudSyncDebounceTask?.cancel()
         cloudSyncDebounceTask = nil
         pendingFollowUpCloudSync = false
+        hasPendingCloudSync = false
         cloudSyncDirectoryPath = ""
         lastCloudSyncResult = nil
         if persistPreferences {
@@ -816,7 +818,11 @@ final class JournalStore: ObservableObject {
     }
 
     func scheduleDebouncedCloudSync() {
-        guard hasCloudSyncDirectory, !isReadOnlyProtected else { return }
+        guard hasCloudSyncDirectory, !isReadOnlyProtected else {
+            hasPendingCloudSync = false
+            return
+        }
+        hasPendingCloudSync = true
         cloudSyncDebounceTask?.cancel()
         cloudSyncDebounceTask = Task { [weak self] in
             try? await Task.sleep(nanoseconds: 2_000_000_000)
@@ -829,11 +835,13 @@ final class JournalStore: ObservableObject {
     func syncWithCloudDirectory(manual: Bool) async -> CloudSyncResult {
         let trimmedPath = cloudSyncDirectoryPath.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedPath.isEmpty else {
+            hasPendingCloudSync = false
             let disabled = CloudSyncResult(status: .disabled, syncedAt: SyncTimestamp.nowISO8601())
             lastCloudSyncResult = disabled
             return disabled
         }
         guard !isReadOnlyProtected else {
+            hasPendingCloudSync = false
             let err = CloudSyncResult(
                 status: .error,
                 syncedAt: SyncTimestamp.nowISO8601(),
@@ -847,12 +855,14 @@ final class JournalStore: ObservableObject {
         }
         if isCloudSyncing {
             pendingFollowUpCloudSync = true
+            hasPendingCloudSync = true
             return lastCloudSyncResult ?? CloudSyncResult(status: .upToDate, syncedAt: SyncTimestamp.nowISO8601())
         }
 
         cloudSyncDebounceTask?.cancel()
         cloudSyncDebounceTask = nil
         isCloudSyncing = true
+        hasPendingCloudSync = false
 
         let repo = self.repository
         let cloudURL = URL(fileURLWithPath: trimmedPath, isDirectory: true)

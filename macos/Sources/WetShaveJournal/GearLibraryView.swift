@@ -17,13 +17,13 @@ struct GearLibraryView: View {
     @EnvironmentObject var store: JournalStore
     @Environment(\.colorScheme) private var scheme
 
+    @Binding var collapsedBrandsByCategory: [GearCategory: Set<String>]
     let onOpenJournalEntry: (String) -> Void
 
     @State private var selectedCategory: GearCategory = .razor
     @State private var viewMode: GearViewMode = .single
     @State private var searchText: String = ""
     @State private var onlyPending: Bool = false
-    @State private var collapsedBrandsByCategory: [GearCategory: Set<String>] = [:]
 
     // 剃须刀多级筛选（filterMaterial 始终保存底层中文材质键，界面展示统一经 L10n 翻译）
     @State private var filterRazorType: RazorType? = nil
