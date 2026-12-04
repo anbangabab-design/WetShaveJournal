@@ -62,6 +62,10 @@ final class JournalStore: ObservableObject {
     @Published var lastCloudSyncAt: String? = nil
     @Published var lastCloudSyncResult: CloudSyncResult? = nil
 
+    var canQuitForUpdate: Bool {
+        !isSyncing && !isCloudSyncing && !isRecognizingBatch
+    }
+
     private var hasPerformedStartupCloudSync: Bool = false
     private var pendingFollowUpCloudSync: Bool = false
     private var cloudSyncDebounceTask: Task<Void, Never>? = nil

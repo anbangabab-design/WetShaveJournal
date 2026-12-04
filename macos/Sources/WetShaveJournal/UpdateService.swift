@@ -37,21 +37,26 @@ final class UpdateService: NSObject, ObservableObject {
 
     private let transport: UpdateNetworkTransport
     private let currentVersionProvider: () -> String
-    private let installerOpener: (URL) -> Void
+    private let installerOpener: @MainActor (URL) async -> Bool
+    private let applicationTerminator: @MainActor () -> Void
     private let downloadsDirectoryProvider: () -> URL
     private let persistPreferences: Bool
 
     private var hasPerformedLaunchCheck: Bool = false
+    private var downloadPreparationTask: Task<Void, Never>?
+    private var installerOpeningTask: Task<Bool, Never>?
     private var downloadSession: URLSession?
     private var activeDownloadTask: URLSessionDownloadTask?
     private var activeDownloadRelease: GitHubReleaseInfo?
     private var activeDownloadAsset: GitHubReleaseAsset?
     private var activeStagingURL: URL?
+    private var shouldQuitAfterOpening: (() -> Bool)?
 
     init(
         transport: UpdateNetworkTransport = URLSessionUpdateTransport(),
         currentVersionProvider: @escaping () -> String = { AppMetadata.version },
-        installerOpener: @escaping (URL) -> Void = { NSWorkspace.shared.open($0) },
+        installerOpener: @escaping @MainActor (URL) async -> Bool = { await UpdateService.openInstaller($0) },
+        applicationTerminator: @escaping @MainActor () -> Void = { NSApplication.shared.terminate(nil) },
         downloadsDirectoryProvider: @escaping () -> URL = {
             FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first
                 ?? URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Downloads", isDirectory: true)
@@ -61,6 +66,7 @@ final class UpdateService: NSObject, ObservableObject {
         self.transport = transport
         self.currentVersionProvider = currentVersionProvider
         self.installerOpener = installerOpener
+        self.applicationTerminator = applicationTerminator
         self.downloadsDirectoryProvider = downloadsDirectoryProvider
         self.persistPreferences = persistPreferences
 
@@ -94,7 +100,7 @@ final class UpdateService: NSObject, ObservableObject {
     // MARK: - 检查更新（API 主流程 + 独立 HTML 降级）
 
     func checkForUpdates(manual: Bool, presentAlertOnNoUpdate: Bool = false) async {
-        guard !isChecking else { return }
+        guard !isChecking, !downloadState.isBusy else { return }
         isChecking = true
         if manual {
             statusMessage = nil
@@ -138,6 +144,7 @@ final class UpdateService: NSObject, ObservableObject {
             }
         }
 
+        guard !downloadState.isBusy else { return }
         let currentVersion = currentVersionProvider()
         if UpdateReleaseParser.isNewerVersion(release.version, than: currentVersion) {
             if !manual && release.version == ignoredVersion {
@@ -379,12 +386,19 @@ final class UpdateService: NSObject, ObservableObject {
     }
 
     /// 启动安全下载：禁止并行重复下载；若缺少可信 SHA-256（如网页降级）先尝试通过 API 或同 Release 的 SHA256SUMS.txt 恢复摘要，仍缺失则阻止自动打开并引导前往 Release 页
-    func startDownload(for release: GitHubReleaseInfo) {
-        guard !downloadState.isBusy else { return }
+    @discardableResult
+    func startDownload(for release: GitHubReleaseInfo, shouldQuitAfterOpening: @escaping () -> Bool) -> Task<Void, Never>? {
+        guard !downloadState.isBusy else { return nil }
+        downloadState = .preparing
 
-        Task { @MainActor in
-            await prepareAndStartDownload(for: release)
+        downloadPreparationTask = Task { [weak self] in
+            guard let self, !Task.isCancelled else { return }
+            let effectiveRelease = await self.resolveTrustedReleaseForDownload(release)
+            guard !Task.isCancelled else { return }
+            self.downloadPreparationTask = nil
+            self.beginDownload(for: effectiveRelease, shouldQuitAfterOpening: shouldQuitAfterOpening)
         }
+        return downloadPreparationTask
     }
 
     /// 下载前补全可信 SHA-256 摘要：优先尝试 GitHub API，失败或无 digest 时自动从同一 Release 下载 SHA256SUMS.txt 解析
@@ -405,7 +419,7 @@ final class UpdateService: NSObject, ObservableObject {
             }
         }
 
-        if !effectiveRelease.hasTrustedDigest,
+        if !Task.isCancelled, !effectiveRelease.hasTrustedDigest,
            let asset = effectiveRelease.matchedAsset,
            let shaHex = await fetchSHA256FromReleaseChecksums(
                tagName: effectiveRelease.tagName,
@@ -420,17 +434,13 @@ final class UpdateService: NSObject, ObservableObject {
             effectiveRelease = effectiveRelease.withMatchedAsset(enrichedAsset)
         }
 
-        if effectiveRelease != release, availableRelease?.version == effectiveRelease.version {
+        if !Task.isCancelled, effectiveRelease != release, availableRelease?.version == effectiveRelease.version {
             availableRelease = effectiveRelease
         }
         return effectiveRelease
     }
 
-    func prepareAndStartDownload(for release: GitHubReleaseInfo) async {
-        guard !downloadState.isBusy else { return }
-
-        let effectiveRelease = await resolveTrustedReleaseForDownload(release)
-
+    private func beginDownload(for effectiveRelease: GitHubReleaseInfo, shouldQuitAfterOpening: @escaping () -> Bool) {
         guard let asset = effectiveRelease.matchedAsset,
               let url = effectiveRelease.downloadURL else {
             downloadState = .failed(L10n.t("未找到适配当前架构的安装包，请前往官方 Release 页面下载", "No compatible installer found; please download from the official Release page."))
@@ -454,6 +464,7 @@ final class UpdateService: NSObject, ObservableObject {
 
         activeDownloadRelease = effectiveRelease
         activeDownloadAsset = asset
+        self.shouldQuitAfterOpening = shouldQuitAfterOpening
         downloadState = .downloading(progress: 0, downloadedBytes: 0, totalBytes: max(0, asset.size))
 
         let config = URLSessionConfiguration.default
@@ -472,12 +483,17 @@ final class UpdateService: NSObject, ObservableObject {
     }
 
     func cancelDownload() {
+        downloadPreparationTask?.cancel()
+        downloadPreparationTask = nil
+        installerOpeningTask?.cancel()
+        installerOpeningTask = nil
         activeDownloadTask?.cancel()
         activeDownloadTask = nil
         downloadSession?.invalidateAndCancel()
         downloadSession = nil
         activeDownloadRelease = nil
         activeDownloadAsset = nil
+        shouldQuitAfterOpening = nil
         cleanupStagingFile()
         if downloadState.isBusy {
             downloadState = .idle
@@ -491,14 +507,69 @@ final class UpdateService: NSObject, ObservableObject {
         }
     }
 
+    private static func openInstaller(_ url: URL) async -> Bool {
+        guard url.pathExtension.lowercased() == "dmg" else { return NSWorkspace.shared.open(url) }
+        let attachment = await NotesSyncService.runProcess(
+            executablePath: "/usr/bin/hdiutil",
+            arguments: ["attach", "-readonly", "-noautoopen", "-plist", url.path],
+            timeoutSeconds: 60
+        )
+        guard !Task.isCancelled, case .success(let output) = attachment,
+              let plist = try? PropertyListSerialization.propertyList(from: Data(output.utf8), format: nil),
+              let dictionary = plist as? [String: Any],
+              let entities = dictionary["system-entities"] as? [[String: Any]] else { return false }
+
+        let volumes = entities.compactMap { $0["mount-point"] as? String }
+            .map { URL(fileURLWithPath: $0, isDirectory: true) }
+        guard let installerVolume = volumes.first(where: { volume in
+            FileManager.default.fileExists(atPath: volume.appendingPathComponent("WetShaveJournal.app").path)
+                || FileManager.default.fileExists(atPath: volume.appendingPathComponent("湿剃日记.app").path)
+        }) else { return false }
+        return NSWorkspace.shared.open(installerVolume)
+    }
+
+    private func presentInstaller(
+        at fileURL: URL,
+        sha256Hex: String,
+        shouldQuitAfterOpening: (() -> Bool)?
+    ) async {
+        downloadState = .openingInstaller
+        let opening = Task { [installerOpener] in
+            guard !Task.isCancelled else { return false }
+            return await installerOpener(fileURL)
+        }
+        installerOpeningTask = opening
+        let opened = await opening.value
+        guard !opening.isCancelled else { return }
+        installerOpeningTask = nil
+        downloadState = .completed(fileURL: fileURL, sha256Hex: sha256Hex, installerOpened: opened)
+        if opened, shouldQuitAfterOpening?() == true {
+            applicationTerminator()
+        }
+    }
+
+    func openInstallerAndQuitIfReady(_ canQuit: @escaping () -> Bool) async {
+        guard canQuit(), case .completed(let fileURL, let sha256Hex, let installerOpened) = downloadState else { return }
+        if installerOpened {
+            applicationTerminator()
+            return
+        }
+        guard (try? UpdateSecurityPolicy.sha256Hex(ofFileAt: fileURL)) == sha256Hex else {
+            downloadState = .failed(L10n.t("安装包校验失败，请重新下载。", "The installer did not pass verification. Download it again."))
+            return
+        }
+        await presentInstaller(at: fileURL, sha256Hex: sha256Hex, shouldQuitAfterOpening: canQuit)
+    }
+
     /// 对下载落盘的临时文件执行安全验证、移动到目标目录并仅在全部校验通过后触发打开（可供测试直接驱动）
     @discardableResult
     func finalizeDownloadedTempFile(
         stagingURL: URL,
         release: GitHubReleaseInfo,
         asset: GitHubReleaseAsset,
-        httpResponse: HTTPURLResponse?
-    ) -> Result<URL, UpdateVerificationError> {
+        httpResponse: HTTPURLResponse?,
+        shouldQuitAfterOpening: (() -> Bool)? = nil
+    ) async -> Result<URL, UpdateVerificationError> {
         downloadState = .verifying
 
         let verification = UpdateSecurityPolicy.verifyDownloadedArtifact(
@@ -526,8 +597,7 @@ final class UpdateService: NSObject, ObservableObject {
                     try fm.removeItem(at: destURL)
                 }
                 try fm.moveItem(at: stagingURL, to: destURL)
-                downloadState = .completed(fileURL: destURL, sha256Hex: sha256Hex)
-                installerOpener(destURL)
+                await presentInstaller(at: destURL, sha256Hex: sha256Hex, shouldQuitAfterOpening: shouldQuitAfterOpening)
                 return .success(destURL)
             } catch {
                 try? fm.removeItem(at: stagingURL)
@@ -579,13 +649,7 @@ extension UpdateService: URLSessionDownloadDelegate {
             let blockedHost = request.url?.host ?? request.url?.absoluteString ?? "unknown"
             Task { @MainActor in
                 guard task === self.activeDownloadTask else { return }
-                self.activeDownloadTask?.cancel()
-                self.activeDownloadTask = nil
-                self.downloadSession?.invalidateAndCancel()
-                self.downloadSession = nil
-                self.activeDownloadRelease = nil
-                self.activeDownloadAsset = nil
-                self.cleanupStagingFile()
+                self.cancelDownload()
                 self.downloadState = .failed(UpdateVerificationError.unauthorizedSourceURL(blockedHost).localizedDescription)
             }
             completionHandler(nil)
@@ -641,14 +705,18 @@ extension UpdateService: URLSessionDownloadDelegate {
                 return
             }
             self.activeStagingURL = stagingURL
+            let shouldQuit = self.shouldQuitAfterOpening
             self.finishDownloadSession()
-            _ = self.finalizeDownloadedTempFile(
+            _ = await self.finalizeDownloadedTempFile(
                 stagingURL: stagingURL,
                 release: release,
                 asset: asset,
-                httpResponse: httpResponse
+                httpResponse: httpResponse,
+                shouldQuitAfterOpening: shouldQuit
             )
-            self.activeStagingURL = nil
+            if self.activeStagingURL == stagingURL {
+                self.activeStagingURL = nil
+            }
         }
     }
 
@@ -679,5 +747,6 @@ extension UpdateService: URLSessionDownloadDelegate {
         downloadSession = nil
         activeDownloadRelease = nil
         activeDownloadAsset = nil
+        shouldQuitAfterOpening = nil
     }
 }

@@ -100,9 +100,11 @@ struct GitHubReleaseInfo: Equatable, Identifiable {
 
 enum UpdateDownloadState: Equatable {
     case idle
+    case preparing
     case downloading(progress: Double, downloadedBytes: Int64, totalBytes: Int64)
     case verifying
-    case completed(fileURL: URL, sha256Hex: String)
+    case openingInstaller
+    case completed(fileURL: URL, sha256Hex: String, installerOpened: Bool)
     case failed(String)
 
     var isDownloading: Bool {
@@ -112,7 +114,7 @@ enum UpdateDownloadState: Equatable {
 
     var isBusy: Bool {
         switch self {
-        case .downloading, .verifying: return true
+        case .preparing, .downloading, .verifying, .openingInstaller: return true
         default: return false
         }
     }

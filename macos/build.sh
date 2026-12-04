@@ -2,8 +2,8 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
-VERSION="1.4.5"
-BUILD_NUM="23"
+VERSION="1.4.6"
+BUILD_NUM="24"
 APP_NAME="WetShaveJournal"
 ARCH_TAG="arm64"
 STAGE_DIR="/tmp/WetShaveJournal_stage"
@@ -97,6 +97,8 @@ rm -rf "$DMG_STAGE_DIR"
 mkdir -p "$DMG_STAGE_DIR"
 ditto "$APP" "$DMG_STAGE_DIR/${APP_NAME}.app"
 ln -s /Applications "$DMG_STAGE_DIR/Applications"
+# Finder 图标视图预设：应用在左，Applications 拖拽目标在右。
+cp "$SCRIPT_DIR/Resources/InstallerWindow.dsstore" "$DMG_STAGE_DIR/.DS_Store"
 
 hdiutil create \
   -volname "${APP_NAME} ${VERSION}" \

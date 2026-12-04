@@ -5,11 +5,11 @@ import SwiftUI
 
 enum AppMetadata {
     static var version: String {
-        (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "1.4.5"
+        (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "1.4.6"
     }
 
     static var build: String {
-        (Bundle.main.infoDictionary?["CFBundleVersion"] as? String) ?? "23"
+        (Bundle.main.infoDictionary?["CFBundleVersion"] as? String) ?? "24"
     }
 }
 

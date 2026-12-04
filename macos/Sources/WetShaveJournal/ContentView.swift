@@ -261,7 +261,7 @@ struct ContentView: View {
             EntryEditorSheet(editingEntry: nil, draft: newEntryDraft)
                 .environmentObject(store)
         }
-        .sheet(item: $updateService.availableRelease) { release in
+        .sheet(item: $updateService.availableRelease, onDismiss: updateService.cancelDownload) { release in
             UpdateSheetView(release: release)
                 .environmentObject(updateService)
                 .environmentObject(store)

@@ -22,6 +22,14 @@ struct GearUse: Identifiable, Equatable {
     var id: String { entryID }
 }
 
+struct BrandUse: Identifiable, Equatable {
+    let entryID: String
+    let date: String
+    var gearNames: [String]
+
+    var id: String { entryID }
+}
+
 /// 器材聚合衍生快照（与 JournalStore.revision 绑定，单次扫描构建全部分类与品牌分组，消除 SwiftUI 渲染期重复全量扫描）
 struct GearCatalogSnapshot {
     var revision: UInt64
@@ -34,6 +42,22 @@ struct GearCatalogSnapshot {
 
     func usageHistory(for item: GearItem) -> [GearUse] {
         usageHistoryByItemID[item.id] ?? []
+    }
+
+    func usageHistory(for group: BrandGroup) -> [BrandUse] {
+        var usesByEntry: [String: BrandUse] = [:]
+        for item in group.items {
+            let uses = usageHistory(for: item)
+            guard !uses.isEmpty else { continue }
+            let name = GearCatalogService.autocompleteInsertText(for: item, in: group.items)
+            for use in uses {
+                usesByEntry[use.entryID, default: BrandUse(entryID: use.entryID, date: use.date, gearNames: [])]
+                    .gearNames.append(name)
+            }
+        }
+        return usesByEntry.values.sorted {
+            $0.date == $1.date ? $0.entryID < $1.entryID : $0.date > $1.date
+        }
     }
 
     func usageOrdinal(entryID: String, identity: GearIdentity) -> Int? {

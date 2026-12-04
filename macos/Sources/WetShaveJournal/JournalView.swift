@@ -608,21 +608,14 @@ private struct EntryDetailPane: View {
                         }
                     }
 
-                    FlowLayout(spacing: 6, lineSpacing: 6) {
-                        if let res = proc.result {
-                            TagPill(text: res.fullDescription, color: ShaveTheme.forest, filled: true)
-                        }
-                        if let irr = proc.irritation {
-                            TagPill(text: irr.displayName, color: ShaveTheme.irritationColor(irr))
-                        }
-                        if entry.hotTowel {
-                            TagPill(text: L10n.t("热敷", "Hot Towel"), neutral: true)
-                        }
-                        if entry.afterShower.hasPrefix("是") {
-                            TagPill(text: L10n.t("浴后", "Post-Shower"), neutral: true)
-                        }
-                        if entry.alum.hasPrefix("是") {
-                            TagPill(text: L10n.t("明矾", "Alum"), neutral: true)
+                    if proc.result != nil || proc.irritation != nil {
+                        FlowLayout(spacing: 6, lineSpacing: 6) {
+                            if let res = proc.result {
+                                TagPill(text: res.fullDescription, color: ShaveTheme.forest, filled: true)
+                            }
+                            if let irr = proc.irritation {
+                                TagPill(text: irr.displayName, color: ShaveTheme.irritationColor(irr))
+                            }
                         }
                     }
                 }
@@ -656,73 +649,7 @@ private struct EntryDetailPane: View {
                     }
                 }
 
-                // 剃须流程与过程卡片
-                SectionCard {
-                    VStack(alignment: .leading, spacing: 18) {
-                        Text(L10n.t("流程与过程", "Shave Details"))
-                            .font(.system(size: 16, weight: .semibold))
-
-                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 150), spacing: 16)], spacing: 16) {
-                            ProcessStatPill(
-                                title: L10n.t("取皂", "Loading"),
-                                value: entry.loadingMethod.isEmpty ? "—" : L10n.loadingDisplay(entry.loadingMethod)
-                            )
-                            ProcessStatPill(
-                                title: L10n.t("起泡", "Lather"),
-                                value: entry.pureLatheringMethod.isEmpty ? "—" : L10n.latheringDisplay(entry.pureLatheringMethod)
-                            )
-                            ProcessStatPill(
-                                title: L10n.t("热敷", "Hot Towel"),
-                                value: entry.hotTowel ? L10n.t("是", "Yes") : L10n.t("否", "No")
-                            )
-                            ProcessStatPill(
-                                title: L10n.t("浴后 / 明矾", "Shower / Alum"),
-                                value: "\(entry.afterShower.hasPrefix("是") ? L10n.t("浴后", "Shower") : L10n.t("非浴后", "No Shower")) · \(entry.alum.hasPrefix("是") ? L10n.t("明矾", "Alum") : L10n.t("无明矾", "No Alum"))"
-                            )
-                        }
-
-                        if !proc.passes.isEmpty || !proc.note.isEmpty {
-                            Divider()
-                        }
-
-                        if !proc.passes.isEmpty {
-                            HStack(alignment: .center, spacing: 10) {
-                                Text(L10n.t("步骤", "Passes"))
-                                    .font(.system(size: 13.5, weight: .medium))
-                                    .foregroundStyle(.secondary)
-                                FlowLayout(spacing: 8, lineSpacing: 8) {
-                                    ForEach(proc.passes) { step in
-                                        HStack(spacing: 5) {
-                                            Text(step.pass.displayName)
-                                                .font(.system(size: 13.5, weight: .semibold))
-                                            if !step.setting.isEmpty {
-                                                Text(L10n.isEnglish ? "#\(step.setting)" : "\(step.setting)档")
-                                                    .font(.system(size: 12, weight: .semibold, design: .monospaced))
-                                                    .padding(.horizontal, 6)
-                                                    .padding(.vertical, 2)
-                                                    .background(Capsule().fill(ShaveTheme.accentSoft))
-                                                    .foregroundStyle(ShaveTheme.accent)
-                                            }
-                                        }
-                                        .padding(.horizontal, 12)
-                                        .padding(.vertical, 6.5)
-                                        .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(ShaveTheme.subtleSurface(scheme)))
-                                    }
-                                }
-                            }
-                        }
-
-                        if !proc.note.isEmpty {
-                            Text(proc.note)
-                                .font(.system(size: 14))
-                                .foregroundStyle(.primary)
-                                .padding(.horizontal, 12)
-                                .padding(.vertical, 9)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(ShaveTheme.subtleSurface(scheme)))
-                        }
-                    }
-                }
+                ShaveProcessSection(entry: entry, process: proc)
             }
             .padding(22)
         }
@@ -770,6 +697,7 @@ private struct GearMiniTile: View {
         let ordinal = store.catalogSnapshot.usageOrdinal(entryID: entryID, identity: identity)
         let singleBladeUse = category == .blade ? GearKnowledgeBase.parseBladeUsage(rawValue).useCount : nil
         let specTags = GearSpecFormatter.specTags(category: category, override: ov, includeSampleTag: true)
+        let knotSize = category == .brush ? ov.knotSize : nil
         let resolvedRazorType = category == .razor
             ? (ov.razorType ?? GearKnowledgeBase.inferRazorType(from: ov.name))
             : nil
@@ -777,102 +705,180 @@ private struct GearMiniTile: View {
             ? (ov.bladeType ?? GearKnowledgeBase.inferBladeType(from: ov.name))
             : nil
 
-        ZStack(alignment: .bottomTrailing) {
-            GearSilhouetteView(
-                category: category,
-                razorType: resolvedRazorType,
-                bladeType: resolvedBladeType,
-                size: 70
-            )
-            .padding(.trailing, 6)
-            .padding(.bottom, 2)
-
-            VStack(alignment: .leading, spacing: 9) {
-                ViewThatFits(in: .horizontal) {
-                    HStack(spacing: 5) {
-                        categoryLabel
-                        Spacer(minLength: 4)
+        VStack(alignment: .leading, spacing: 8) {
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 5) {
+                    categoryLabel
+                    Spacer(minLength: 4)
+                    usageBadges(singleBladeUse: singleBladeUse, ordinal: ordinal)
+                }
+                VStack(alignment: .leading, spacing: 5) {
+                    categoryLabel
+                    FlowLayout(spacing: 5, lineSpacing: 5) {
                         usageBadges(singleBladeUse: singleBladeUse, ordinal: ordinal)
                     }
-                    VStack(alignment: .leading, spacing: 5) {
-                        categoryLabel
-                        FlowLayout(spacing: 5, lineSpacing: 5) {
-                            usageBadges(singleBladeUse: singleBladeUse, ordinal: ordinal)
-                        }
-                        .frame(maxWidth: .infinity, alignment: .trailing)
-                    }
+                    .frame(maxWidth: .infinity, alignment: .trailing)
                 }
+            }
 
-                HStack(alignment: .center, spacing: 10) {
-                    BrandAvatarView(brand: ov.brand, size: 35, maxWidth: 52, category: category, alignment: .leading)
-                    VStack(alignment: .leading, spacing: 2) {
-                        HStack(spacing: 5) {
+            HStack(alignment: .center, spacing: 10) {
+                VStack(alignment: .leading, spacing: 5) {
+                    HStack(spacing: 7) {
+                        BrandAvatarView(brand: ov.brand, size: 25, maxWidth: 34, category: category, alignment: .leading)
+                        VStack(alignment: .leading, spacing: 2) {
                             Text(L10n.brandDisplay(ov.brand))
                                 .font(.system(size: 12, weight: .medium))
                                 .foregroundStyle(.secondary)
                                 .lineLimit(1)
-                            if category == .brush, let hb = ov.handleBrand, !hb.isEmpty {
-                                Text("×")
+                            if category == .brush, let handleBrand = ov.handleBrand, !handleBrand.isEmpty {
+                                Text(L10n.handleTag(handleBrand))
                                     .font(.system(size: 11))
                                     .foregroundStyle(.tertiary)
-                                Text(L10n.handleTag(hb))
-                                    .font(.system(size: 12, weight: .medium))
-                                    .foregroundStyle(.secondary)
-                                    .lineLimit(1)
-                            }
-                        }
-                        HStack(spacing: 6) {
-                            Text(ov.displayModel)
-                                .font(.system(size: 14.5, weight: .semibold))
-                                .foregroundStyle(.primary)
-                                .lineLimit(1)
-                            if category == .brush, let ks = ov.knotSize, !ks.isEmpty {
-                                Text(ks)
-                                    .font(.system(size: 12, weight: .bold, design: .monospaced))
-                                    .padding(.horizontal, 6.5)
-                                    .padding(.vertical, 2)
-                                    .background(Capsule().fill(ShaveTheme.accentSoft))
-                                    .foregroundStyle(ShaveTheme.accent)
+                                    .lineLimit(2)
                             }
                         }
                     }
+                    Text(ov.displayModel)
+                        .font(.system(size: 14.5, weight: .semibold))
+                        .foregroundStyle(.primary)
+                        .lineLimit(3)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
-                .padding(.trailing, 34)
+                .frame(maxWidth: .infinity, alignment: .leading)
 
-                if !specTags.isEmpty {
-                    FlowLayout(spacing: 5, lineSpacing: 5) {
-                        ForEach(Array(specTags.enumerated()), id: \.offset) { _, tag in
-                            TagPill(text: tag, neutral: true)
-                        }
+                GearSilhouetteView(
+                    category: category,
+                    razorType: resolvedRazorType,
+                    bladeType: resolvedBladeType,
+                    size: 54
+                )
+            }
+
+            if !specTags.isEmpty || knotSize?.isEmpty == false {
+                FlowLayout(spacing: 5, lineSpacing: 5) {
+                    if let knotSize, !knotSize.isEmpty {
+                        TagPill(text: knotSize, color: ShaveTheme.accent)
                     }
-                    .padding(.trailing, 30)
+                    ForEach(Array(specTags.enumerated()), id: \.offset) { _, tag in
+                        TagPill(text: tag, neutral: true)
+                    }
                 }
             }
-            .padding(14)
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         }
+        .padding(14)
         .frame(maxWidth: .infinity, minHeight: 92, maxHeight: .infinity, alignment: .topLeading)
         .background(
             RoundedRectangle(cornerRadius: 11, style: .continuous)
                 .fill(ShaveTheme.subtleSurface(scheme))
         )
         .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
+        .help(ov.canonicalDisplayName)
     }
 }
 
-private struct ProcessStatPill: View {
-    let title: String
-    let value: String
+private struct ShaveProcessSection: View {
+    @Environment(\.colorScheme) private var scheme
+
+    let entry: JournalEntry
+    let process: ParsedProcess
+
+    private var preparation: [(title: String, value: String)] {
+        let towel = entry.fieldValue(for: "是否热敷")
+        return [
+            (L10n.t("取皂", "Loading"), L10n.loadingDisplay(entry.loadingMethod)),
+            (L10n.t("起泡", "Lather"), L10n.latheringDisplay(entry.pureLatheringMethod)),
+            (L10n.t("热敷", "Hot Towel"), localizedFlag(towel.isEmpty && entry.hotTowel ? "是" : towel)),
+            (L10n.t("浴后", "Post-Shower"), localizedFlag(entry.afterShower)),
+            (L10n.t("明矾", "Alum"), localizedFlag(entry.alum))
+        ].filter { !$0.value.isEmpty }
+    }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 5) {
-            Text(title)
-                .font(.system(size: 12.5))
-                .foregroundStyle(.secondary)
-            Text(value)
-                .font(.system(size: 14.5, weight: .semibold))
-                .foregroundStyle(.primary)
+        let details = preparation
+        let hasSteps = !process.passes.isEmpty
+        let hasNote = !process.note.isEmpty
+
+        SectionCard {
+            VStack(alignment: .leading, spacing: 15) {
+                Text(L10n.t("流程与过程", "Shave Details"))
+                    .font(.system(size: 16, weight: .semibold))
+
+                if hasSteps {
+                    VStack(alignment: .leading, spacing: 8) {
+                        sectionLabel(L10n.t("剃须步骤", "Passes"))
+                        FlowLayout(spacing: 7, lineSpacing: 7) {
+                            ForEach(Array(process.passes.enumerated()), id: \.offset) { _, step in
+                                HStack(spacing: 6) {
+                                    Text(step.pass.displayName)
+                                        .fontWeight(.semibold)
+                                    if !step.setting.isEmpty {
+                                        Text(L10n.t("\(step.setting) 档", "Setting \(step.setting)"))
+                                            .foregroundStyle(ShaveTheme.accent)
+                                    }
+                                }
+                                .font(.system(size: 13))
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 6)
+                                .background(ShaveTheme.subtleSurface(scheme), in: Capsule())
+                                .accessibilityElement(children: .combine)
+                            }
+                        }
+                    }
+                }
+
+                if hasNote {
+                    VStack(alignment: .leading, spacing: 6) {
+                        sectionLabel(L10n.t("过程备注", "Notes"))
+                        Text(process.note)
+                            .font(.system(size: 14))
+                            .lineSpacing(4)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .textSelection(.enabled)
+                    }
+                    .padding(.leading, 12)
+                    .overlay(alignment: .leading) {
+                        Capsule()
+                            .fill(ShaveTheme.accent.opacity(0.45))
+                            .frame(width: 2)
+                            .accessibilityHidden(true)
+                    }
+                }
+
+                if !details.isEmpty {
+                    if hasSteps || hasNote { Divider() }
+                    FlowLayout(spacing: 18, lineSpacing: 9) {
+                        ForEach(details, id: \.title) { detail in
+                            let title = Text(detail.title).foregroundColor(.secondary)
+                            let value = Text(detail.value).fontWeight(.medium)
+                            Text("\(title)  \(value)")
+                                .font(.system(size: 12.5))
+                                .lineLimit(1)
+                                .frame(maxWidth: 190, alignment: .leading)
+                                .help(detail.value)
+                        }
+                    }
+                }
+
+                if !hasSteps && !hasNote && details.isEmpty {
+                    Text(L10n.t("本篇未记录详细流程", "No shave details recorded"))
+                        .font(.system(size: 13.5))
+                        .foregroundStyle(.secondary)
+                }
+            }
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func sectionLabel(_ title: String) -> some View {
+        Text(title)
+            .font(.system(size: 12, weight: .semibold))
+            .foregroundStyle(.secondary)
+    }
+
+    private func localizedFlag(_ value: String) -> String {
+        switch value {
+        case "是": return L10n.t("是", "Yes")
+        case "否": return L10n.t("否", "No")
+        default: return value
+        }
     }
 }

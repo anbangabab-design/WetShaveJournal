@@ -133,29 +133,36 @@ struct UpdateSheetView: View {
                     .padding(12)
                     .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(ShaveTheme.accentSoft))
 
-                case .verifying:
+                case .preparing, .verifying, .openingInstaller:
                     HStack(spacing: 10) {
                         ProgressView()
                             .controlSize(.small)
-                        Text(L10n.t("正在校验安装包大小与 SHA-256 摘要...", "Verifying installer size and SHA-256 checksum..."))
-                            .font(.system(size: 12.5, weight: .medium))
+                        Group {
+                            switch updateService.downloadState {
+                            case .preparing:
+                                Text(L10n.t("正在准备安全下载…", "Preparing download…"))
+                            case .openingInstaller:
+                                Text(L10n.t("正在打开安装窗口…", "Opening the installer window…"))
+                            default:
+                                Text(L10n.t("正在校验安装包大小与 SHA-256 摘要…", "Verifying installer size and SHA-256 checksum…"))
+                            }
+                        }
+                        .font(.system(size: 12.5, weight: .medium))
                         Spacer()
                     }
                     .padding(12)
                     .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(ShaveTheme.accentSoft))
 
-                case .completed(let fileURL, let sha256Hex):
+                case .completed(let fileURL, let sha256Hex, let installerOpened):
                     HStack(alignment: .center, spacing: 10) {
                         Image(systemName: "checkmark.circle.fill")
                             .font(.system(size: 16))
                             .foregroundStyle(ShaveTheme.forest)
                         VStack(alignment: .leading, spacing: 2) {
-                            Text(L10n.t("已通过 SHA-256 一致性校验并打开安装包", "SHA-256 verified against Release metadata; installer opened"))
+                            Text(L10n.t("安装包已通过 SHA-256 校验", "Installer SHA-256 verified"))
                                 .font(.system(size: 12.5, weight: .semibold))
-                            Text(L10n.t(
-                                "SHA-256: \(sha256Hex.prefix(16))…（校验与 Release 元数据一致；请拖入「应用程序」或按向导覆盖安装后重启）",
-                                "SHA-256: \(sha256Hex.prefix(16))… (matches Release metadata; drag to Applications or finish installing and restart)"
-                            ))
+                                .help("SHA-256 \(sha256Hex)")
+                            Text(installationMessage(installerOpened: installerOpened))
                             .font(.system(size: 11.5))
                             .foregroundStyle(.secondary)
                         }
@@ -202,24 +209,36 @@ struct UpdateSheetView: View {
                     }
                     .buttonStyle(.bordered)
                     .keyboardShortcut(.cancelAction)
+                } else if case .completed(_, _, let installerOpened) = updateService.downloadState {
+                    Button(L10n.t("稍后安装", "Install Later")) {
+                        updateService.dismissSheet()
+                    }
+                    .buttonStyle(.bordered)
+                    .keyboardShortcut(.cancelAction)
+
+                    Button(installerOpened
+                           ? L10n.t("退出旧版以安装", "Quit to Install")
+                           : L10n.t("重试打开并退出", "Retry & Quit")) {
+                        Task {
+                            await updateService.openInstallerAndQuitIfReady { [store] in store.canQuitForUpdate }
+                        }
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(ShaveTheme.accent)
+                    .disabled(!store.canQuitForUpdate)
                 } else {
                     Button(L10n.t("前往发布页", "Release Page")) {
                         NSWorkspace.shared.open(release.htmlURL)
                     }
                     .buttonStyle(.bordered)
 
-                    if case .completed = updateService.downloadState {
-                        Button(L10n.t("完成", "Done")) {
-                            updateService.dismissSheet()
-                        }
-                        .buttonStyle(.borderedProminent)
-                        .tint(ShaveTheme.accent)
-                        .keyboardShortcut(.defaultAction)
-                    } else if release.hasDirectAsset {
+                    if release.hasDirectAsset {
                         Button {
-                            updateService.startDownload(for: release)
+                            updateService.startDownload(for: release) { [store] in
+                                store.canQuitForUpdate
+                            }
                         } label: {
-                            Label(L10n.t("安全下载并校验", "Download & Verify"), systemImage: "arrow.down.circle.fill")
+                            Label(L10n.t("下载并退出以安装", "Download & Quit to Install"), systemImage: "arrow.down.circle.fill")
                         }
                         .buttonStyle(.borderedProminent)
                         .tint(ShaveTheme.accent)
@@ -241,5 +260,18 @@ struct UpdateSheetView: View {
             .padding(.vertical, 16)
         }
         .frame(width: 530)
+    }
+
+    private func installationMessage(installerOpened: Bool) -> String {
+        if !installerOpened {
+            return L10n.t("暂时无法打开安装包。可以重试，或在访达中查看。", "Could not open the installer. Retry or locate it in Finder.")
+        }
+        if !store.canQuitForUpdate {
+            return L10n.t("后台操作正在进行。结束后可以退出旧版并安装。", "Background work is in progress. Quit and install when it finishes.")
+        }
+        return L10n.t(
+            "退出旧版后，把 App 图标拖到安装窗口里的 Applications 文件夹。",
+            "After quitting the old version, drag the app icon onto Applications in the installer window."
+        )
     }
 }

@@ -2,6 +2,43 @@ import XCTest
 @testable import WetShaveJournal
 
 final class GearUsageHistoryTests: XCTestCase {
+    func testBrandHistoryGroupsTheSameEntryAndMatchesTheFilteredBrandTotal() throws {
+        let alpha = GearOverride(brand: "Example", name: "Alpha")
+        let bravo = GearOverride(brand: "Example", name: "Bravo")
+        let comparison = JournalEntry(id: "a", date: "2026-12-03", fields: [
+            JournalField(label: "剃须刀", value: "Alpha"),
+            JournalField(label: "剃须刀1", value: "Alpha alias"),
+            JournalField(label: "剃须刀2", value: "Bravo")
+        ])
+        let sameDay = JournalEntry(id: "b", date: comparison.date, fields: [
+            JournalField(label: "剃须刀", value: "Alpha")
+        ])
+        let otherCategory = JournalEntry(id: "brush", date: "2026-12-02", fields: [
+            JournalField(label: "剃须刷", value: "Example Brush")
+        ])
+        let db = JournalDatabase(entries: [sameDay, otherCategory, comparison], overrides: [
+            "剃须刀|alpha": alpha,
+            "剃须刀|alphaalias": alpha,
+            "剃须刀|bravo": bravo,
+            "剃须刷|examplebrush": GearOverride(brand: "Example", name: "Brush")
+        ])
+        let snapshot = GearCatalogService.buildSnapshot(from: db, revision: 1)
+        let group = try XCTUnwrap(snapshot.brandGroups(for: .razor).first)
+        let history = snapshot.usageHistory(for: group)
+
+        XCTAssertEqual(history.map(\.entryID), [comparison.id, sameDay.id])
+        XCTAssertEqual(Set(try XCTUnwrap(history.first).gearNames), Set(group.items.map(\.canonicalDisplayName)))
+        XCTAssertEqual(history.last?.gearNames.count, 1)
+        XCTAssertEqual(history.reduce(0) { $0 + $1.gearNames.count }, group.totalUses)
+        XCTAssertEqual(group.totalUses, 3)
+
+        let filtered = try XCTUnwrap(GearCatalogService.brandGroups(for: group.items.filter { $0.name == "Bravo" }).first)
+        let filteredHistory = snapshot.usageHistory(for: filtered)
+        XCTAssertEqual(filteredHistory.map(\.entryID), [comparison.id])
+        XCTAssertEqual(filteredHistory.first?.gearNames, filtered.items.map(\.canonicalDisplayName))
+        XCTAssertEqual(filtered.totalUses, 1)
+    }
+
     func testUsageDateIncludesTheYearOnlyForOtherYearsInBothLanguages() throws {
         let storedLanguage = L10n.currentLanguage
         defer { L10n.currentLanguage = storedLanguage }

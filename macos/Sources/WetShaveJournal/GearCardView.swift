@@ -106,43 +106,22 @@ struct GearCardView: View {
     }
 
     private var usageHistoryPopover: some View {
-        let history = store.catalogSnapshot.usageHistory(for: item)
-        return VStack(alignment: .leading, spacing: 10) {
-            Text(L10n.t("使用历史", "Usage History"))
-                .font(.headline)
-            Text(item.canonicalDisplayName)
-                .font(.subheadline)
-                .foregroundStyle(.secondary)
-            Divider()
-            ScrollView {
-                LazyVStack(spacing: 0) {
-                    ForEach(history) { use in
-                        Button {
-                            showsUsageHistory = false
-                            onOpenJournalEntry(use.entryID)
-                        } label: {
-                            HStack(spacing: 8) {
-                                Text(L10n.gearUseDate(use.date))
-                                Spacer(minLength: 4)
-                                Text(L10n.gearUseOrdinal(use.ordinal))
-                                    .foregroundStyle(.secondary)
-                                Image(systemName: "chevron.right")
-                                    .font(.system(size: 9, weight: .semibold))
-                                    .foregroundStyle(ShaveTheme.accent)
-                                    .accessibilityHidden(true)
-                            }
-                            .font(.system(size: 13))
-                            .frame(minHeight: 34)
-                            .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                    }
-                }
+        GearUsageHistoryPopover(
+            title: L10n.t("使用历史", "Usage History"),
+            subtitle: item.canonicalDisplayName,
+            history: store.catalogSnapshot.usageHistory(for: item),
+            onSelect: { entryID in
+                showsUsageHistory = false
+                onOpenJournalEntry(entryID)
             }
-            .frame(height: min(272, CGFloat(history.count) * 34))
+        ) { use in
+            HStack(spacing: 8) {
+                Text(L10n.gearUseDate(use.date))
+                Spacer(minLength: 4)
+                Text(L10n.gearUseOrdinal(use.ordinal))
+                    .foregroundStyle(.secondary)
+            }
         }
-        .padding(14)
-        .frame(width: 274)
     }
 
     var body: some View {
@@ -270,6 +249,52 @@ struct GearCardView: View {
         .padding(12)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .contentShape(Rectangle())
+    }
+}
+
+struct GearUsageHistoryPopover<Usage: Identifiable, RowLabel: View>: View where Usage.ID == String {
+    let title: String
+    let subtitle: String
+    let history: [Usage]
+    var preferredWidth: CGFloat = 274
+    var rowHeight: CGFloat = 34
+    let onSelect: (String) -> Void
+    @ViewBuilder let rowLabel: (Usage) -> RowLabel
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text(title)
+                .font(.headline)
+            Text(subtitle)
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+            Divider()
+            ScrollView {
+                LazyVStack(spacing: 0) {
+                    ForEach(history) { use in
+                        Button {
+                            onSelect(use.id)
+                        } label: {
+                            HStack(spacing: 8) {
+                                rowLabel(use)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                Image(systemName: "chevron.right")
+                                    .font(.system(size: 9, weight: .semibold))
+                                    .foregroundStyle(ShaveTheme.accent)
+                                    .accessibilityHidden(true)
+                            }
+                            .font(.system(size: 13))
+                            .frame(minHeight: rowHeight)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+            .frame(height: min(272, CGFloat(history.count) * rowHeight))
+        }
+        .padding(14)
+        .frame(width: preferredWidth)
     }
 }
 

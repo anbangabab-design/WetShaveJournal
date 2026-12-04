@@ -19,6 +19,125 @@ final class UpdateAndStatisticsTests: XCTestCase {
 
     // MARK: - S02 & R06: 在线更新安全校验与降级通道
 
+    func testQuitForUpdateRequiresVerifiedFileAndSuccessfulOpen() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("wsj_quit_\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let downloads = directory.appendingPathComponent("Downloads", isDirectory: true)
+        let payload = Data("verified installer".utf8)
+        let sha = SHA256.hash(data: payload).map { String(format: "%02x", $0) }.joined()
+        let name = "WetShaveJournal-1.4.6-arm64.dmg"
+        let releasePage = try XCTUnwrap(URL(string: "https://github.com/anbangabab-design/WetShaveJournal/releases/tag/v1.4.6"))
+        let download = try XCTUnwrap(URL(string: "https://github.com/anbangabab-design/WetShaveJournal/releases/download/v1.4.6/\(name)"))
+        let asset = GitHubReleaseAsset(name: name, browserDownloadURL: download.absoluteString, size: Int64(payload.count), digest: "sha256:\(sha)")
+        let release = GitHubReleaseInfo(tagName: "v1.4.6", version: "1.4.6", title: "v1.4.6", body: "", htmlURL: releasePage, matchedAsset: asset, downloadURL: download)
+
+        var events: [String] = []
+        var canOpenInstaller = true
+        let service = UpdateService(
+            installerOpener: {
+                XCTAssertTrue(FileManager.default.fileExists(atPath: $0.path))
+                events.append("open")
+                return canOpenInstaller
+            },
+            applicationTerminator: { events.append("quit") },
+            downloadsDirectoryProvider: { downloads },
+            persistPreferences: false
+        )
+        func finalize(_ data: Data, canQuit: Bool) async throws -> Result<URL, UpdateVerificationError> {
+            let staging = directory.appendingPathComponent(UUID().uuidString)
+            try data.write(to: staging)
+            return await service.finalizeDownloadedTempFile(
+                stagingURL: staging, release: release, asset: asset, httpResponse: nil,
+                shouldQuitAfterOpening: { canQuit }
+            )
+        }
+
+        let corrupted = Data(repeating: 0, count: payload.count)
+        guard case .failure(.digestMismatch) = try await finalize(corrupted, canQuit: true) else {
+            return XCTFail("Expected checksum failure")
+        }
+        XCTAssertEqual(events, [])
+
+        _ = try await finalize(payload, canQuit: true).get()
+        XCTAssertEqual(events, ["open", "quit"])
+
+        events.removeAll()
+        canOpenInstaller = false
+        let savedInstaller = try await finalize(payload, canQuit: true).get()
+        XCTAssertEqual(events, ["open"])
+        XCTAssertEqual(service.downloadState, .completed(fileURL: savedInstaller, sha256Hex: sha, installerOpened: false))
+        XCTAssertEqual(try Data(contentsOf: savedInstaller), payload)
+
+        try corrupted.write(to: savedInstaller)
+        canOpenInstaller = true
+        await service.openInstallerAndQuitIfReady { true }
+        XCTAssertEqual(events, ["open"])
+        guard case .failed = service.downloadState else { return XCTFail("Expected retry to reject changed installer") }
+
+        events.removeAll()
+        canOpenInstaller = false
+        _ = try await finalize(payload, canQuit: true).get()
+        canOpenInstaller = true
+        await service.openInstallerAndQuitIfReady { true }
+        XCTAssertEqual(events, ["open", "open", "quit"])
+
+        events.removeAll()
+        _ = try await finalize(payload, canQuit: false).get()
+        await service.openInstallerAndQuitIfReady { false }
+        XCTAssertEqual(events, ["open"])
+        await service.openInstallerAndQuitIfReady { true }
+        XCTAssertEqual(events, ["open", "quit"])
+
+        let openingStarted = expectation(description: "Installer is mounting")
+        var finishOpening: CheckedContinuation<Bool, Never>?
+        let pendingOpen = UpdateService(
+            installerOpener: { _ in
+                await withCheckedContinuation { continuation in
+                    finishOpening = continuation
+                    openingStarted.fulfill()
+                }
+            },
+            applicationTerminator: { XCTFail("Cancelling the installer window must leave the app running") },
+            downloadsDirectoryProvider: { downloads },
+            persistPreferences: false
+        )
+        let staging = directory.appendingPathComponent("pending.tmp")
+        try payload.write(to: staging)
+        let finalizing = Task {
+            await pendingOpen.finalizeDownloadedTempFile(
+                stagingURL: staging, release: release, asset: asset, httpResponse: nil,
+                shouldQuitAfterOpening: { true }
+            )
+        }
+        await fulfillment(of: [openingStarted], timeout: 2)
+        XCTAssertEqual(pendingOpen.downloadState, .openingInstaller)
+        pendingOpen.cancelDownload()
+        finishOpening?.resume(returning: true)
+        _ = try await finalizing.value.get()
+        XCTAssertEqual(pendingOpen.downloadState, .idle)
+    }
+
+    func testCancellingDownloadPreparationDoesNotOpenOrQuit() async throws {
+        let releasePage = try XCTUnwrap(URL(string: "https://github.com/anbangabab-design/WetShaveJournal/releases/tag/v1.4.6"))
+        let release = GitHubReleaseInfo(tagName: "v1.4.6", version: "1.4.6", title: "v1.4.6", body: "", htmlURL: releasePage, matchedAsset: nil, downloadURL: nil)
+        let service = UpdateService(
+            transport: MockUpdateTransport { _ in throw URLError(.notConnectedToInternet) },
+            installerOpener: { _ in
+                XCTFail("A cancelled update cannot open the installer")
+                return false
+            },
+            applicationTerminator: { XCTFail("A cancelled update cannot quit the app") },
+            persistPreferences: false
+        )
+        let task = try XCTUnwrap(service.startDownload(for: release) { true })
+        XCTAssertEqual(service.downloadState, .preparing)
+        XCTAssertNil(service.startDownload(for: release) { true })
+        service.cancelDownload()
+        await task.value
+        XCTAssertEqual(service.downloadState, .idle)
+    }
+
     func testSemVerComparisonAndPrereleaseRejection() {
         XCTAssertTrue(UpdateReleaseParser.isNewerVersion("1.3.10", than: "1.3.2"))
         XCTAssertTrue(UpdateReleaseParser.isNewerVersion("v1.4.0", than: "1.3.4"))
@@ -87,7 +206,7 @@ final class UpdateAndStatisticsTests: XCTestCase {
         XCTAssertFalse(UpdateSecurityPolicy.isAllowedDownloadRedirectURL(URL(string: "http://objects.githubusercontent.com/file.pkg")!))
     }
 
-    func testS02ArtifactVerificationBlocksMismatchWrongSizeMissingDigestAndAllowsValid() throws {
+    func testS02ArtifactVerificationBlocksMismatchWrongSizeMissingDigestAndAllowsValid() async throws {
         let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("wsj_upd_\(UUID().uuidString)", isDirectory: true)
         let downloadsDir = tempDir.appendingPathComponent("Downloads", isDirectory: true)
         try FileManager.default.createDirectory(at: downloadsDir, withIntermediateDirectories: true)
@@ -103,7 +222,10 @@ final class UpdateAndStatisticsTests: XCTestCase {
         let service = UpdateService(
             transport: MockUpdateTransport { _ in throw URLError(.notConnectedToInternet) },
             currentVersionProvider: { "1.3.4" },
-            installerOpener: { openedURLs.append($0) },
+            installerOpener: {
+                openedURLs.append($0)
+                return true
+            },
             downloadsDirectoryProvider: { downloadsDir },
             persistPreferences: false
         )
@@ -118,7 +240,7 @@ final class UpdateAndStatisticsTests: XCTestCase {
         let badDigestAsset = GitHubReleaseAsset(name: "WetShaveJournal-1.3.5.pkg", browserDownloadURL: downloadURL.absoluteString, size: Int64(payload.count), digest: "sha256:" + String(repeating: "0", count: 64))
         let releaseBadDigest = GitHubReleaseInfo(tagName: "v1.3.5", version: "1.3.5", title: "v1.3.5", body: "", htmlURL: htmlURL, matchedAsset: badDigestAsset, downloadURL: downloadURL)
         let stage1 = try makeStaging()
-        let res1 = service.finalizeDownloadedTempFile(stagingURL: stage1, release: releaseBadDigest, asset: badDigestAsset, httpResponse: okResp)
+        let res1 = await service.finalizeDownloadedTempFile(stagingURL: stage1, release: releaseBadDigest, asset: badDigestAsset, httpResponse: okResp)
         if case .failure(.digestMismatch) = res1 {} else { XCTFail("Expected digestMismatch") }
         XCTAssertFalse(FileManager.default.fileExists(atPath: stage1.path))
         XCTAssertTrue(openedURLs.isEmpty)
@@ -126,7 +248,7 @@ final class UpdateAndStatisticsTests: XCTestCase {
         // 2. 文件大小不匹配 -> 删除临时文件且不打开
         let wrongSizeAsset = GitHubReleaseAsset(name: "WetShaveJournal-1.3.5.pkg", browserDownloadURL: downloadURL.absoluteString, size: 99999, digest: "sha256:\(realSHA)")
         let stage2 = try makeStaging()
-        let res2 = service.finalizeDownloadedTempFile(stagingURL: stage2, release: releaseBadDigest, asset: wrongSizeAsset, httpResponse: okResp)
+        let res2 = await service.finalizeDownloadedTempFile(stagingURL: stage2, release: releaseBadDigest, asset: wrongSizeAsset, httpResponse: okResp)
         if case .failure(.sizeMismatch) = res2 {} else { XCTFail("Expected sizeMismatch") }
         XCTAssertFalse(FileManager.default.fileExists(atPath: stage2.path))
         XCTAssertTrue(openedURLs.isEmpty)
@@ -134,7 +256,7 @@ final class UpdateAndStatisticsTests: XCTestCase {
         // 3. 缺少摘要（网页降级无摘要）-> 删除临时文件且绝不打开
         let noDigestAsset = GitHubReleaseAsset(name: "WetShaveJournal-1.3.5.pkg", browserDownloadURL: downloadURL.absoluteString, size: Int64(payload.count), digest: nil)
         let stage3 = try makeStaging()
-        let res3 = service.finalizeDownloadedTempFile(stagingURL: stage3, release: releaseBadDigest, asset: noDigestAsset, httpResponse: okResp)
+        let res3 = await service.finalizeDownloadedTempFile(stagingURL: stage3, release: releaseBadDigest, asset: noDigestAsset, httpResponse: okResp)
         if case .failure(.missingDigest) = res3 {} else { XCTFail("Expected missingDigest") }
         XCTAssertFalse(FileManager.default.fileExists(atPath: stage3.path))
         XCTAssertTrue(openedURLs.isEmpty)
@@ -142,7 +264,7 @@ final class UpdateAndStatisticsTests: XCTestCase {
         // 4. 正确摘要与大小 -> 移动至下载目录并触发 opener（Mock，不实际启动安装程序）
         let goodAsset = GitHubReleaseAsset(name: "WetShaveJournal-1.3.5.pkg", browserDownloadURL: downloadURL.absoluteString, size: Int64(payload.count), digest: "sha256:\(realSHA)")
         let stage4 = try makeStaging()
-        let res4 = service.finalizeDownloadedTempFile(stagingURL: stage4, release: releaseBadDigest, asset: goodAsset, httpResponse: okResp)
+        let res4 = await service.finalizeDownloadedTempFile(stagingURL: stage4, release: releaseBadDigest, asset: goodAsset, httpResponse: okResp)
         switch res4 {
         case .success(let dest):
             XCTAssertTrue(FileManager.default.fileExists(atPath: dest.path))
@@ -173,7 +295,10 @@ final class UpdateAndStatisticsTests: XCTestCase {
         let service = UpdateService(
             transport: transport,
             currentVersionProvider: { "1.3.4" },
-            installerOpener: { _ in XCTFail("Must never auto-open unverified installer") },
+            installerOpener: { _ in
+                XCTFail("Must never auto-open unverified installer")
+                return false
+            },
             persistPreferences: false
         )
 
@@ -185,7 +310,7 @@ final class UpdateAndStatisticsTests: XCTestCase {
         XCTAssertTrue(release.isFromWebFallback)
         XCTAssertFalse(release.hasTrustedDigest)
 
-        await service.prepareAndStartDownload(for: release)
+        await service.startDownload(for: release) { false }?.value
         if case .failed(let msg) = service.downloadState {
             XCTAssertTrue(msg.contains("SHA-256"))
         } else {
@@ -273,7 +398,10 @@ final class UpdateAndStatisticsTests: XCTestCase {
         let service = UpdateService(
             transport: transport,
             currentVersionProvider: { "1.4.0" },
-            installerOpener: { openedURLs.append($0) },
+            installerOpener: {
+                openedURLs.append($0)
+                return true
+            },
             downloadsDirectoryProvider: { downloadsDir },
             persistPreferences: false
         )
@@ -297,7 +425,7 @@ final class UpdateAndStatisticsTests: XCTestCase {
         // 1. 篡改文件 -> SHA-256 校验失败，删除临时文件且绝不打开
         let tamperedStage = tempDir.appendingPathComponent("tampered.tmp")
         try Data("tampered-pkg-content".utf8).write(to: tamperedStage)
-        let badRes = service.finalizeDownloadedTempFile(stagingURL: tamperedStage, release: release, asset: asset, httpResponse: okResp)
+        let badRes = await service.finalizeDownloadedTempFile(stagingURL: tamperedStage, release: release, asset: asset, httpResponse: okResp)
         if case .failure(.digestMismatch) = badRes {} else {
             XCTFail("Expected digestMismatch for tampered payload, got \(badRes)")
         }
@@ -307,12 +435,13 @@ final class UpdateAndStatisticsTests: XCTestCase {
         // 2. 正品文件 -> 校验通过，移动至 Downloads 并允许自动打开安装包
         let validStage = tempDir.appendingPathComponent("valid.tmp")
         try payload.write(to: validStage)
-        let goodRes = service.finalizeDownloadedTempFile(stagingURL: validStage, release: release, asset: asset, httpResponse: okResp)
+        let goodRes = await service.finalizeDownloadedTempFile(stagingURL: validStage, release: release, asset: asset, httpResponse: okResp)
         switch goodRes {
         case .success(let destURL):
             XCTAssertTrue(FileManager.default.fileExists(atPath: destURL.path))
             XCTAssertEqual(openedURLs, [destURL])
-            if case .completed(let completedURL, let sha) = service.downloadState {
+            if case .completed(let completedURL, let sha, let installerOpened) = service.downloadState {
+                XCTAssertTrue(installerOpened)
                 XCTAssertEqual(completedURL, destURL)
                 XCTAssertEqual(sha, realSHA)
             } else {
@@ -363,7 +492,10 @@ final class UpdateAndStatisticsTests: XCTestCase {
         let service = UpdateService(
             transport: transport,
             currentVersionProvider: { "1.4.0" },
-            installerOpener: { _ in XCTFail("Must never auto-open installer with untrusted checksum redirect") },
+            installerOpener: { _ in
+                XCTFail("Must never auto-open installer with untrusted checksum redirect")
+                return false
+            },
             persistPreferences: false
         )
 
@@ -373,7 +505,7 @@ final class UpdateAndStatisticsTests: XCTestCase {
         }
         XCTAssertFalse(release.hasTrustedDigest)
 
-        await service.prepareAndStartDownload(for: release)
+        await service.startDownload(for: release) { false }?.value
         if case .failed(let msg) = service.downloadState {
             XCTAssertTrue(msg.contains("SHA-256"))
         } else {

@@ -23,6 +23,7 @@ struct GearLibraryView: View {
     @State private var viewMode: GearViewMode = .single
     @State private var searchText: String = ""
     @State private var onlyPending: Bool = false
+    @State private var collapsedBrandsByCategory: [GearCategory: Set<String>] = [:]
 
     // 剃须刀多级筛选（filterMaterial 始终保存底层中文材质键，界面展示统一经 L10n 翻译）
     @State private var filterRazorType: RazorType? = nil
@@ -127,6 +128,8 @@ struct GearLibraryView: View {
 
     var body: some View {
         let _ = store.language
+        let category = selectedCategory
+        let brandGroups = viewMode == .byBrand ? groupedByBrand : []
         VStack(spacing: 0) {
             // 顶部：分类切换 + 视图模式 + AI 体检 + 新增
             VStack(spacing: 14) {
@@ -373,6 +376,10 @@ struct GearLibraryView: View {
                         .disabled(store.isRecognizingBatch || store.isReadOnlyProtected)
                     }
                 }
+
+                if !brandGroups.isEmpty {
+                    brandExpansionControls(brandIDs: Set(brandGroups.map(\.id)), category: category)
+                }
             }
             .padding(.horizontal, 24)
             .padding(.vertical, 16)
@@ -423,14 +430,18 @@ struct GearLibraryView: View {
             } else {
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 20) {
-                        ForEach(groupedByBrand) { group in
+                        ForEach(brandGroups) { group in
                             BrandSectionView(
                                 group: group,
-                                category: selectedCategory,
+                                category: category,
                                 isReadOnlyProtected: store.isReadOnlyProtected,
                                 onSelectItem: { editingItem = $0 },
                                 onDeleteItem: { itemToDelete = $0 },
-                                onOpenJournalEntry: onOpenJournalEntry
+                                onOpenJournalEntry: onOpenJournalEntry,
+                                isExpanded: Binding(
+                                    get: { !collapsedBrandsByCategory[category, default: []].contains(group.id) },
+                                    set: { setBrandsExpanded($0, ids: [group.id], category: category) }
+                                )
                             )
                         }
                     }
@@ -451,6 +462,36 @@ struct GearLibraryView: View {
                 .environmentObject(store)
         }
         .gearDeleteConfirmation(targetItem: $itemToDelete)
+    }
+
+    private func setBrandsExpanded(_ expanded: Bool, ids: Set<String>, category: GearCategory) {
+        if expanded {
+            collapsedBrandsByCategory[category, default: []].subtract(ids)
+        } else {
+            collapsedBrandsByCategory[category, default: []].formUnion(ids)
+        }
+    }
+
+    private func brandExpansionControls(brandIDs: Set<String>, category: GearCategory) -> some View {
+        let collapsed = collapsedBrandsByCategory[category, default: []]
+        return HStack(spacing: 7) {
+            Spacer(minLength: 0)
+            Button(L10n.t("全部展开", "Expand All"), systemImage: "chevron.down") {
+                withAnimation(.easeInOut(duration: 0.18)) {
+                    setBrandsExpanded(true, ids: brandIDs, category: category)
+                }
+            }
+            .disabled(brandIDs.isDisjoint(with: collapsed))
+
+            Button(L10n.t("全部收起", "Collapse All"), systemImage: "chevron.up") {
+                withAnimation(.easeInOut(duration: 0.18)) {
+                    setBrandsExpanded(false, ids: brandIDs, category: category)
+                }
+            }
+            .disabled(brandIDs.isSubset(of: collapsed))
+        }
+        .buttonStyle(.bordered)
+        .controlSize(.small)
     }
 
     private func resetCategoryFilters() {
@@ -523,6 +564,7 @@ private struct FilterChipLabel: View {
 }
 
 private struct BrandSectionView: View {
+    @EnvironmentObject private var store: JournalStore
     @Environment(\.colorScheme) private var scheme
     let group: BrandGroup
     let category: GearCategory
@@ -530,33 +572,91 @@ private struct BrandSectionView: View {
     let onSelectItem: (GearItem) -> Void
     let onDeleteItem: (GearItem) -> Void
     let onOpenJournalEntry: (String) -> Void
-    @State private var isExpanded: Bool = true
+    @Binding var isExpanded: Bool
+    @State private var showsUsageHistory = false
+
+    private var usageBadge: some View {
+        TagPill(text: L10n.t("\(group.totalUses) 次", "\(group.totalUses) uses"), color: ShaveTheme.accent)
+            .fixedSize()
+    }
+
+    @ViewBuilder
+    private var usageHistoryButton: some View {
+        if group.totalUses > 0 {
+            Button {
+                showsUsageHistory.toggle()
+            } label: {
+                usageBadge
+            }
+            .buttonStyle(.plain)
+            .help(L10n.t("查看品牌使用历史", "View Brand Usage History"))
+            .accessibilityLabel(L10n.t("品牌使用历史，\(group.totalUses) 次", "Brand usage history, \(group.totalUses) uses"))
+            .popover(isPresented: $showsUsageHistory, arrowEdge: .top) {
+                GearUsageHistoryPopover(
+                    title: L10n.t("品牌使用历史", "Brand Usage History"),
+                    subtitle: "\(L10n.brandDisplay(group.brand)) · \(category.displayName)",
+                    history: store.catalogSnapshot.usageHistory(for: group),
+                    preferredWidth: 320,
+                    rowHeight: 52,
+                    onSelect: { entryID in
+                        showsUsageHistory = false
+                        onOpenJournalEntry(entryID)
+                    }
+                ) { use in
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(L10n.gearUseDate(use.date))
+                        Text(use.gearNames.joined(separator: " · "))
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    .padding(.vertical, 5)
+                }
+            }
+        } else {
+            usageBadge
+        }
+    }
+
+    private func toggleExpansion() {
+        withAnimation(.easeInOut(duration: 0.18)) {
+            isExpanded.toggle()
+        }
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
-            Button {
-                withAnimation(.easeInOut(duration: 0.18)) {
-                    isExpanded.toggle()
+            HStack(spacing: 11) {
+                Button(action: toggleExpansion) {
+                    HStack(spacing: 11) {
+                        BrandAvatarView(brand: group.brand, size: 34, maxWidth: 56, category: category, alignment: .leading)
+
+                        Text(L10n.brandDisplay(group.brand))
+                            .font(.system(size: 17, weight: .bold))
+                            .foregroundStyle(.primary)
+                            .lineLimit(1)
+
+                        TagPill(text: L10n.t("\(group.items.count) 款", "\(group.items.count)"), neutral: true)
+                            .fixedSize()
+                    }
+                    .contentShape(Rectangle())
                 }
-            } label: {
-                HStack(spacing: 11) {
-                    BrandAvatarView(brand: group.brand, size: 34, maxWidth: 56, category: category, alignment: .leading)
+                .buttonStyle(.plain)
 
-                    Text(L10n.brandDisplay(group.brand))
-                        .font(.system(size: 17, weight: .bold))
-                        .foregroundStyle(.primary)
+                usageHistoryButton
 
-                    TagPill(text: L10n.t("\(group.items.count) 款", "\(group.items.count)"), neutral: true)
-                    TagPill(text: L10n.t("\(group.totalUses) 次", "\(group.totalUses) uses"), color: ShaveTheme.accent)
-
-                    Spacer()
-                    Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(.secondary)
+                Button(action: toggleExpansion) {
+                    HStack {
+                        Spacer(minLength: 0)
+                        Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(.secondary)
+                    }
+                    .contentShape(Rectangle())
                 }
-                .contentShape(Rectangle())
+                .buttonStyle(.plain)
+                .accessibilityLabel(isExpanded ? L10n.t("收起品牌器材", "Collapse Brand Gear") : L10n.t("展开品牌器材", "Expand Brand Gear"))
             }
-            .buttonStyle(.plain)
 
             if isExpanded {
                 LazyVGrid(
