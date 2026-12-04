@@ -158,6 +158,31 @@ struct DayCalendarStatus: Hashable {
     var count: Int { entryIDs.count }
 }
 
+enum ShaveIntervalBucket: CaseIterable, Hashable {
+    case daily, oneDayGap, twoDayGap, threeDayGap, fourPlusDays
+
+    init?(calendarDays: Int) {
+        switch calendarDays {
+        case 1: self = .daily
+        case 2: self = .oneDayGap
+        case 3: self = .twoDayGap
+        case 4: self = .threeDayGap
+        case 5...: self = .fourPlusDays
+        default: return nil
+        }
+    }
+
+    func label(isEnglish: Bool) -> String {
+        switch self {
+        case .daily: return isEnglish ? "Daily" : "日刮"
+        case .oneDayGap: return isEnglish ? "1-Day Gap" : "隔日"
+        case .twoDayGap: return isEnglish ? "2-Day Gap" : "隔两日"
+        case .threeDayGap: return isEnglish ? "3-Day Gap" : "隔三日"
+        case .fourPlusDays: return isEnglish ? "4+ Days" : "隔数日"
+        }
+    }
+}
+
 /// 统计与解析衍生快照（与 JournalStore.revision 绑定，单次扫描 entries 构建，彻底避免视图渲染重复全量重算）
 struct StatisticsSnapshot {
     var revision: UInt64
@@ -177,6 +202,7 @@ struct StatisticsSnapshot {
     var irritationDistribution: [DistributionSlice]
     var irritationCountsByLevel: [IrritationLevel: Int]
     var weekdayDistribution: [DistributionSlice]
+    var intervalByEntryID: [String: ShaveIntervalBucket] = [:]
     var intervalBucketDistribution: [DistributionSlice]
     var passStructureDistribution: [DistributionSlice]
     var habitComfortStats: [HabitComfortStat]

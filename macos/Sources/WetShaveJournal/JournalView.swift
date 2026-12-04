@@ -6,8 +6,29 @@ struct JournalFilters {
     var result: ShaveResult?
     var irritation: IrritationLevel?
 
-    var isActive: Bool {
-        !searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || result != nil || irritation != nil
+    var interval: ShaveIntervalBucket?
+
+    var activeCount: Int {
+        [!searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+         result != nil, irritation != nil, interval != nil].filter { $0 }.count
+    }
+
+    var isActive: Bool { activeCount > 0 }
+
+    func apply(to entries: [JournalEntry], snapshot: StatisticsSnapshot) -> [JournalEntry] {
+        let q = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let parsedMap = snapshot.parsedProcessByEntryID
+        return entries.filter { entry in
+            if let interval, snapshot.intervalByEntryID[entry.id] != interval { return false }
+            if result != nil || irritation != nil {
+                let proc = parsedMap[entry.id] ?? ProcessParser.parse(entry.processText)
+                if let res = result, proc.result != res { return false }
+                if let irr = irritation, proc.irritation != irr { return false }
+            }
+            if q.isEmpty { return true }
+            if entry.date.lowercased().contains(q) { return true }
+            return entry.fields.contains { $0.value.lowercased().contains(q) }
+        }
     }
 }
 
@@ -59,18 +80,7 @@ struct JournalView: View {
     }
 
     private var filteredEntries: [JournalEntry] {
-        let q = filters.searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        let parsedMap = store.statisticsSnapshot.parsedProcessByEntryID
-        return store.database.entries.filter { entry in
-            if filters.result != nil || filters.irritation != nil {
-                let proc = parsedMap[entry.id] ?? ProcessParser.parse(entry.processText)
-                if let res = filters.result, proc.result != res { return false }
-                if let irr = filters.irritation, proc.irritation != irr { return false }
-            }
-            if q.isEmpty { return true }
-            if entry.date.lowercased().contains(q) { return true }
-            return entry.fields.contains { $0.value.lowercased().contains(q) }
-        }
+        filters.apply(to: store.database.entries, snapshot: store.statisticsSnapshot)
     }
 
     private var activeEntry: JournalEntry? {
@@ -78,6 +88,46 @@ struct JournalView: View {
             return match
         }
         return filteredEntries.first
+    }
+
+    private var resultTitle: String { L10n.t("效果", "Result") }
+    private var comfortTitle: String { L10n.t("肤感", "Comfort") }
+    private var intervalTitle: String { L10n.t("间隔", "Interval") }
+
+    @ViewBuilder private var resultOptions: some View {
+        Button(L10n.t("全部效果", "All Results")) { filters.result = nil }
+        Divider()
+        ForEach(ShaveResult.allCases) { value in
+            Button(value.displayName) { filters.result = value }
+        }
+    }
+
+    @ViewBuilder private var comfortOptions: some View {
+        Button(L10n.t("全部肤感", "All Comfort")) { filters.irritation = nil }
+        Divider()
+        ForEach(IrritationLevel.allCases) { value in
+            Button(value.displayName) { filters.irritation = value }
+        }
+    }
+
+    @ViewBuilder private var intervalOptions: some View {
+        Button(L10n.t("全部间隔", "All Intervals")) { filters.interval = nil }
+        Divider()
+        ForEach(ShaveIntervalBucket.allCases, id: \.self) { bucket in
+            Button(bucket.label(isEnglish: L10n.isEnglish)) { filters.interval = bucket }
+        }
+    }
+
+    private func filterMenu<Options: View>(_ title: String, active: Bool,
+                                           @ViewBuilder options: () -> Options) -> some View {
+        Menu(content: options) {
+            Text(title)
+                .font(.system(size: 13.5, weight: active ? .semibold : .medium))
+                .padding(.horizontal, 10).padding(.vertical, 6)
+                .background(active ? ShaveTheme.accentSoft : ShaveTheme.subtleSurface(scheme), in: Capsule())
+                .foregroundStyle(active ? ShaveTheme.accent : .primary)
+        }
+        .menuStyle(.borderlessButton)
     }
 
     @ViewBuilder
@@ -154,39 +204,29 @@ struct JournalView: View {
                 }
 
                 HStack(spacing: 7) {
-                    Menu {
-                        Button(L10n.t("全部效果", "All Results")) { filters.result = nil }
-                        Divider()
-                        ForEach(ShaveResult.allCases) { r in
-                            Button(r.displayName) { filters.result = r }
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 6) {
+                            filterMenu(filters.result?.displayName ?? resultTitle, active: filters.result != nil) { resultOptions }
+                            filterMenu(filters.irritation?.displayName ?? comfortTitle, active: filters.irritation != nil) { comfortOptions }
+                            filterMenu(filters.interval?.label(isEnglish: L10n.isEnglish) ?? intervalTitle, active: filters.interval != nil) { intervalOptions }
                         }
-                    } label: {
-                        Text(filters.result?.displayName ?? L10n.t("效果", "Result"))
-                            .font(.system(size: 13.5, weight: filters.result != nil ? .semibold : .medium))
-                            .padding(.horizontal, 11.5)
-                            .padding(.vertical, 6)
-                            .background(Capsule().fill(filters.result != nil ? ShaveTheme.accentSoft : ShaveTheme.subtleSurface(scheme)))
-                            .foregroundStyle(filters.result != nil ? ShaveTheme.accent : .primary)
-                            .contentShape(Capsule())
-                    }
-                    .menuStyle(.borderlessButton)
-
-                    Menu {
-                        Button(L10n.t("全部肤感", "All Comfort")) { filters.irritation = nil }
-                        Divider()
-                        ForEach(IrritationLevel.allCases) { l in
-                            Button(l.displayName) { filters.irritation = l }
+                        .fixedSize()
+                        Menu {
+                            Menu(resultTitle) { resultOptions }
+                            Menu(comfortTitle) { comfortOptions }
+                            Menu(intervalTitle) { intervalOptions }
+                        } label: {
+                            HStack(spacing: 4) {
+                                Label(L10n.t("筛选", "Filters"), systemImage: "line.3.horizontal.decrease")
+                                if filters.isActive {
+                                    Text(String(filters.activeCount)).monospacedDigit()
+                                        .padding(.horizontal, 5).background(ShaveTheme.accentSoft, in: Capsule())
+                                }
+                            }
                         }
-                    } label: {
-                        Text(filters.irritation?.displayName ?? L10n.t("肤感", "Comfort"))
-                            .font(.system(size: 13.5, weight: filters.irritation != nil ? .semibold : .medium))
-                            .padding(.horizontal, 11.5)
-                            .padding(.vertical, 6)
-                            .background(Capsule().fill(filters.irritation != nil ? ShaveTheme.accentSoft : ShaveTheme.subtleSurface(scheme)))
-                            .foregroundStyle(filters.irritation != nil ? ShaveTheme.accent : .primary)
-                            .contentShape(Capsule())
+                        .menuStyle(.borderlessButton)
+                        .fixedSize()
                     }
-                    .menuStyle(.borderlessButton)
 
                     if filters.isActive {
                         Button {
@@ -501,30 +541,49 @@ private struct EntryRowCard: View {
         return slots
     }
 
+    private var intervalLabel: String? {
+        store.statisticsSnapshot.intervalByEntryID[entry.id]?.label(isEnglish: L10n.isEnglish)
+    }
+
+    private var dateLabel: some View {
+        Text(entry.date)
+            .font(.system(size: 13.5, weight: .medium, design: .rounded))
+            .foregroundStyle(isSelected ? ShaveTheme.accent.opacity(0.92) : .secondary)
+            .fixedSize()
+    }
+
+    private func statusLabels(_ proc: ParsedProcess) -> some View {
+        HStack(spacing: 4) {
+            if entry.hasSyncConflict == true {
+                TagPill(text: L10n.t("同步冲突", "Conflict"), color: ShaveTheme.crimson)
+            } else if entry.suspectedDuplicate == true {
+                TagPill(text: L10n.t("疑似重复", "Dup?"), color: ShaveTheme.amber)
+            }
+            if let irr = proc.irritation {
+                TagPill(text: irr.displayName, color: ShaveTheme.irritationColor(irr))
+            }
+            if let res = proc.result {
+                TagPill(text: res.displayName, color: ShaveTheme.forest, filled: res == .bbs)
+            }
+        }
+    }
+
     var body: some View {
         let proc = store.parsedProcess(for: entry)
         let gearSlots = buildGearSlots()
 
         VStack(alignment: .leading, spacing: 11) {
-            HStack(alignment: .center, spacing: 6) {
-                Text(entry.date)
-                    .font(.system(size: 13.5, weight: .medium, design: .rounded))
-                    .foregroundStyle(isSelected ? ShaveTheme.accent.opacity(0.92) : .secondary)
-                    .lineLimit(1)
-                    .fixedSize(horizontal: true, vertical: false)
-                if entry.hasSyncConflict == true {
-                    TagPill(text: L10n.t("同步冲突", "Conflict"), color: ShaveTheme.crimson)
-                } else if entry.suspectedDuplicate == true {
-                    TagPill(text: L10n.t("疑似重复", "Dup?"), color: ShaveTheme.amber)
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 5) {
+                    dateLabel
+                    if let intervalLabel { Text("· " + intervalLabel).font(.caption).foregroundStyle(.secondary) }
+                    Spacer(minLength: 4)
+                    statusLabels(proc)
                 }
-                Spacer(minLength: 4)
-                HStack(spacing: 4) {
-                    if let irr = proc.irritation {
-                        TagPill(text: irr.displayName, color: ShaveTheme.irritationColor(irr))
-                    }
-                    if let res = proc.result {
-                        TagPill(text: res.displayName, color: ShaveTheme.forest, filled: res == .bbs)
-                    }
+                VStack(alignment: .leading, spacing: 4) {
+                    dateLabel
+                    if let intervalLabel { Text(intervalLabel).font(.caption).foregroundStyle(.secondary) }
+                    statusLabels(proc)
                 }
             }
 

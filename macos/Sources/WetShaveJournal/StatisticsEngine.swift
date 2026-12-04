@@ -209,7 +209,7 @@ enum StatisticsEngine {
         var afterShowerCount = 0
         var alumCount = 0
 
-        var uniqueCalendarDays: Set<Date> = []
+        var entryIDsByDay: [Date: [String]] = [:]
         var weekdayCounts = [Int](repeating: 0, count: 7) // 0=Mon .. 6=Sun
         var passStructureCounts: [String: Int] = [:]
 
@@ -330,7 +330,7 @@ enum StatisticsEngine {
             if !load.isEmpty { loadingCounts[load, default: 0] += 1 }
 
             if let d = entry.parsedDate {
-                uniqueCalendarDays.insert(cal.startOfDay(for: d))
+                entryIDsByDay[cal.startOfDay(for: d), default: []].append(entry.id)
                 let wd = cal.component(.weekday, from: d) // 1=Sun, 2=Mon..7=Sat
                 let monIndex = (wd + 5) % 7
                 weekdayCounts[monIndex] += 1
@@ -515,31 +515,22 @@ enum StatisticsEngine {
         let monthlyTrend = buildContinuousMonthlyTrend(from: monthBuckets)
 
         // 去重日历日计算平均间隔与分桶分布
-        let sortedUniqueDays = uniqueCalendarDays.sorted()
-        var intervalBuckets = [0, 0, 0, 0] // 1d, 2d, 3d, 4d+
+        let days = entryIDsByDay.keys.sorted()
+        var counts: [ShaveIntervalBucket: Int] = [:]
+        var intervalByEntryID: [String: ShaveIntervalBucket] = [:]
         var totalGapDays = 0
-        if sortedUniqueDays.count >= 2 {
-            for idx in 1..<sortedUniqueDays.count {
-                let diff = cal.dateComponents([.day], from: sortedUniqueDays[idx - 1], to: sortedUniqueDays[idx]).day ?? 0
-                guard diff > 0 else { continue }
-                totalGapDays += diff
-                switch diff {
-                case 1: intervalBuckets[0] += 1
-                case 2: intervalBuckets[1] += 1
-                case 3: intervalBuckets[2] += 1
-                default: intervalBuckets[3] += 1
-                }
+        for (previous, day) in zip(days, days.dropFirst()) {
+            guard let gap = cal.dateComponents([.day], from: previous, to: day).day,
+                  let bucket = ShaveIntervalBucket(calendarDays: gap) else { continue }
+            counts[bucket, default: 0] += 1
+            totalGapDays += gap
+            for id in entryIDsByDay[day, default: []] {
+                intervalByEntryID[id] = bucket
             }
         }
-        let avgIntervalDays: Double = sortedUniqueDays.count >= 2
-            ? Double(totalGapDays) / Double(sortedUniqueDays.count - 1)
-            : 0
-
-        let intervalLabels = isEnglish
-            ? ["1d", "2d", "3d", "4d+"]
-            : ["1 天", "2 天", "3 天", "4 天+"]
-        let intervalBucketDistribution = zip(intervalLabels, intervalBuckets).map {
-            DistributionSlice(name: $0.0, count: $0.1)
+        let avgIntervalDays = days.count > 1 ? Double(totalGapDays) / Double(days.count - 1) : 0
+        let intervalBucketDistribution = ShaveIntervalBucket.allCases.map { bucket in
+            DistributionSlice(name: bucket.label(isEnglish: isEnglish), count: counts[bucket, default: 0])
         }
 
         let weekdayLabels = isEnglish
@@ -644,6 +635,7 @@ enum StatisticsEngine {
             irritationDistribution: irritationDist,
             irritationCountsByLevel: irritationCounts,
             weekdayDistribution: weekdayDistribution,
+            intervalByEntryID: intervalByEntryID,
             intervalBucketDistribution: intervalBucketDistribution,
             passStructureDistribution: passStructureDistribution,
             habitComfortStats: habitComfortStats,

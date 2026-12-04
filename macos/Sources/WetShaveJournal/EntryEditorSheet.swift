@@ -103,8 +103,8 @@ struct EntryEditorSheet: View {
                             }
                             .padding(.horizontal, 11)
                             .padding(.vertical, 8.5)
-                            .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(ShaveTheme.cardBackground(scheme)))
-                            .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(ShaveTheme.accent.opacity(0.32), lineWidth: 1))
+                            .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(ShaveTheme.cardBackground(scheme)))
+                            .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).stroke(ShaveTheme.accent.opacity(0.32), lineWidth: 1))
 
                             Button {
                                 Task { await runNaturalLanguageParse() }
@@ -138,9 +138,9 @@ struct EntryEditorSheet: View {
                                     .resizable()
                                     .scaledToFill()
                                     .frame(width: 56, height: 56)
-                                    .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+                                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                                     .overlay(
-                                        RoundedRectangle(cornerRadius: 9, style: .continuous)
+                                        RoundedRectangle(cornerRadius: 8, style: .continuous)
                                             .stroke(ShaveTheme.cardBorder(scheme), lineWidth: 1)
                                     )
 
@@ -198,7 +198,7 @@ struct EntryEditorSheet: View {
                             } else {
                                 HStack(spacing: 10) {
                                     ZStack {
-                                        RoundedRectangle(cornerRadius: 9, style: .continuous)
+                                        RoundedRectangle(cornerRadius: 8, style: .continuous)
                                             .fill(ShaveTheme.accentSoft)
                                             .frame(width: 38, height: 38)
                                         Image(systemName: "camera.viewfinder")
@@ -246,14 +246,14 @@ struct EntryEditorSheet: View {
                         .padding(.horizontal, 12)
                         .padding(.vertical, 10)
                         .background(
-                            RoundedRectangle(cornerRadius: 11, style: .continuous)
+                            RoundedRectangle(cornerRadius: 10, style: .continuous)
                                 .fill(isPhotoDropTargeted ? ShaveTheme.accentSoft : ShaveTheme.cardBackground(scheme))
                         )
                         .overlay(
-                            RoundedRectangle(cornerRadius: 11, style: .continuous)
+                            RoundedRectangle(cornerRadius: 10, style: .continuous)
                                 .strokeBorder(
-                                    isPhotoDropTargeted ? ShaveTheme.accent : ShaveTheme.cardBorder(scheme),
-                                    style: StrokeStyle(lineWidth: isPhotoDropTargeted ? 1.6 : 1, dash: selectedPhotoImage == nil ? [5, 4] : [])
+                                    isPhotoDropTargeted ? ShaveTheme.accent : ShaveTheme.cardBorder(scheme).opacity(0.6),
+                                    style: StrokeStyle(lineWidth: isPhotoDropTargeted ? 1.6 : 1, dash: [5, 4])
                                 )
                         )
                         .onDrop(of: [.fileURL, .image], isTargeted: $isPhotoDropTargeted) { providers in
@@ -281,270 +281,10 @@ struct EntryEditorSheet: View {
                         }
                     }
 
-                    // 1. 装备搭配
-                    SectionCard {
-                        VStack(alignment: .leading, spacing: 16) {
-                            Text(L10n.t("装备搭配", "Setup"))
-                                .font(.system(size: 16, weight: .semibold))
-
-                            GearAutocompleteField(
-                                title: GearCategory.razor.singularName,
-                                category: .razor,
-                                text: $razor,
-                                placeholder: L10n.t("搜索或输入剃须刀...", "Search or enter razor..."),
-                                onSelectItem: { selected, inserted in
-                                    selectedGearBindings[.razor] = (inserted, selected)
-                                }
-                            )
-
-                            VStack(alignment: .leading, spacing: 8) {
-                                GearAutocompleteField(
-                                    title: GearCategory.blade.singularName,
-                                    category: .blade,
-                                    text: $bladeBase,
-                                    placeholder: L10n.t("搜索或输入刀片...", "Search or enter blade..."),
-                                    onSelectItem: { selected, inserted in
-                                        selectedGearBindings[.blade] = (inserted, selected)
-                                        bladeUseCount = store.suggestedNextUseCount(forBlade: inserted)
-                                    }
-                                )
-
-                                HStack(spacing: 12) {
-                                    Text(L10n.t("使用次数", "Use Count"))
-                                        .font(.system(size: 12.5))
-                                        .foregroundStyle(.secondary)
-
-                                    Stepper(value: $bladeUseCount, in: 1...50) {
-                                        Text(L10n.isEnglish ? L10n.ordinal(bladeUseCount) : "第 \(bladeUseCount) 次 (\(L10n.ordinal(bladeUseCount)))")
-                                            .font(.system(size: 13.5, weight: .semibold, design: .monospaced))
-                                            .foregroundStyle(ShaveTheme.accent)
-                                    }
-
-                                    Button {
-                                        bladeUseCount = 1
-                                    } label: {
-                                        Label(L10n.t("换新刀片 (1st)", "Fresh Blade (1st)"), systemImage: "arrow.counterclockwise")
-                                            .font(.system(size: 12.5))
-                                    }
-                                    .buttonStyle(.bordered)
-                                    .controlSize(.small)
-                                }
-                                .padding(.leading, 2)
-                            }
-
-                            GearAutocompleteField(
-                                title: GearCategory.brush.singularName,
-                                category: .brush,
-                                text: $brush,
-                                placeholder: L10n.t("搜索或输入剃须刷...", "Search or enter brush..."),
-                                onSelectItem: { selected, inserted in
-                                    selectedGearBindings[.brush] = (inserted, selected)
-                                }
-                            )
-
-                            HStack(alignment: .top, spacing: 14) {
-                                GearAutocompleteField(
-                                    title: GearCategory.soap.singularName,
-                                    category: .soap,
-                                    text: $soap,
-                                    placeholder: L10n.t("搜索或输入剃须皂...", "Search or enter soap..."),
-                                    onSelectItem: { selected, inserted in
-                                        selectedGearBindings[.soap] = (inserted, selected)
-                                    }
-                                )
-                                GearAutocompleteField(
-                                    title: GearCategory.bowl.singularName,
-                                    category: .bowl,
-                                    text: $bowlName,
-                                    placeholder: L10n.t("选填...", "Optional..."),
-                                    onSelectItem: { selected, inserted in
-                                        selectedGearBindings[.bowl] = (inserted, selected)
-                                    }
-                                )
-                            }
-
-                            HStack(alignment: .top, spacing: 14) {
-                                GearAutocompleteField(
-                                    title: GearCategory.preShave.singularName,
-                                    category: .preShave,
-                                    text: $preShave,
-                                    placeholder: L10n.t("选填...", "Optional..."),
-                                    onSelectItem: { selected, inserted in
-                                        selectedGearBindings[.preShave] = (inserted, selected)
-                                    }
-                                )
-                                GearAutocompleteField(
-                                    title: GearCategory.afterShave.singularName,
-                                    category: .afterShave,
-                                    text: $afterShave,
-                                    placeholder: L10n.t("选填...", "Optional..."),
-                                    onSelectItem: { selected, inserted in
-                                        selectedGearBindings[.afterShave] = (inserted, selected)
-                                    }
-                                )
-                            }
-                        }
-                    }
-
-                    // 2. 剃须流程
-                    SectionCard {
-                        VStack(alignment: .leading, spacing: 16) {
-                            Text(L10n.t("剃须流程", "Prep & Lather"))
-                                .font(.system(size: 16, weight: .semibold))
-
-                            HStack(spacing: 24) {
-                                VStack(alignment: .leading, spacing: 6) {
-                                    Text(L10n.t("取皂方式", "Loading"))
-                                        .font(.system(size: 12.5))
-                                        .foregroundStyle(.secondary)
-                                    Picker("Loading", selection: $loadingMethod) {
-                                        ForEach(SoapLoadingMethod.allCases) { m in
-                                            Text(m.displayName).tag(m)
-                                        }
-                                    }
-                                    .pickerStyle(.segmented)
-                                    .labelsHidden()
-                                    .frame(width: 260)
-                                }
-
-                                VStack(alignment: .leading, spacing: 6) {
-                                    Text(L10n.t("起泡方式", "Lathering"))
-                                        .font(.system(size: 12.5))
-                                        .foregroundStyle(.secondary)
-                                    Picker("Lathering", selection: $latheringMode) {
-                                        ForEach(LatheringMethod.allCases) { m in
-                                            Text(m.shortDisplayName).tag(m)
-                                        }
-                                    }
-                                    .pickerStyle(.segmented)
-                                    .labelsHidden()
-                                    .frame(width: 230)
-                                }
-
-                                Spacer()
-                            }
-
-                            HStack(spacing: 26) {
-                                Toggle(L10n.t("热敷", "Hot Towel"), isOn: $hotTowel)
-                                    .toggleStyle(.switch)
-                                    .tint(ShaveTheme.accent)
-
-                                Toggle(L10n.t("浴后", "Post-Shower"), isOn: $afterShower)
-                                    .toggleStyle(.switch)
-                                    .tint(ShaveTheme.accent)
-
-                                Toggle(L10n.t("明矾", "Alum Block"), isOn: $useAlum)
-                                    .toggleStyle(.switch)
-                                    .tint(ShaveTheme.accent)
-                            }
-                            .font(.system(size: 13.5, weight: .medium))
-                        }
-                    }
-
-                    // 3. 剃须过程与体验
-                    SectionCard {
-                        VStack(alignment: .leading, spacing: 16) {
-                            HStack(spacing: 10) {
-                                Text(L10n.t("过程与体验", "Passes & Result"))
-                                    .font(.system(size: 16, weight: .semibold))
-                                if isAdjustableRazor {
-                                    TagPill(text: L10n.t("可调刀", "Adjustable"), color: ShaveTheme.accent)
-                                }
-                            }
-
-                            HStack(alignment: .top, spacing: 10) {
-                                ForEach(ShavePassType.allCases) { pass in
-                                    let isOn = selectedPasses[pass] != nil
-                                    VStack(spacing: 7) {
-                                        Button {
-                                            if isOn {
-                                                selectedPasses.removeValue(forKey: pass)
-                                            } else {
-                                                selectedPasses[pass] = ""
-                                            }
-                                        } label: {
-                                            HStack(spacing: 6) {
-                                                Image(systemName: isOn ? "checkmark.circle.fill" : "circle")
-                                                    .font(.system(size: 13.5))
-                                                Text(pass.displayName)
-                                                    .font(.system(size: 14, weight: .semibold))
-                                            }
-                                            .frame(maxWidth: .infinity, minHeight: 40)
-                                            .background(
-                                                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                                    .fill(isOn ? ShaveTheme.accent : ShaveTheme.subtleSurface(scheme))
-                                            )
-                                            .foregroundStyle(isOn ? Color.white : .primary)
-                                            .contentShape(Rectangle())
-                                        }
-                                        .buttonStyle(.plain)
-                                        .frame(maxWidth: .infinity, minHeight: 40)
-                                        .contentShape(Rectangle())
-
-                                        if isAdjustableRazor {
-                                            if isOn {
-                                                HStack(spacing: 5) {
-                                                    Text(L10n.t("档位", "Set"))
-                                                        .font(.system(size: 12))
-                                                        .foregroundStyle(.secondary)
-                                                    TextField("5", text: Binding(
-                                                        get: { selectedPasses[pass] ?? "" },
-                                                        set: { selectedPasses[pass] = $0 }
-                                                    ))
-                                                    .textFieldStyle(.roundedBorder)
-                                                    .font(.system(size: 13, design: .monospaced))
-                                                    .frame(width: 58)
-                                                }
-                                                .frame(height: 28)
-                                            } else {
-                                                Color.clear.frame(height: 28)
-                                            }
-                                        }
-                                    }
-                                    .frame(maxWidth: .infinity)
-                                }
-                            }
-
-                            HStack(spacing: 24) {
-                                VStack(alignment: .leading, spacing: 6) {
-                                    Text(L10n.t("剃须效果", "Closeness"))
-                                        .font(.system(size: 12.5))
-                                        .foregroundStyle(.secondary)
-                                    Picker("Closeness", selection: $shaveResult) {
-                                        ForEach(ShaveResult.allCases) { r in
-                                            Text(r.displayName).tag(r)
-                                        }
-                                    }
-                                    .pickerStyle(.segmented)
-                                    .labelsHidden()
-                                    .frame(width: 250)
-                                }
-
-                                VStack(alignment: .leading, spacing: 6) {
-                                    Text(L10n.t("刺激程度", "Comfort"))
-                                        .font(.system(size: 12.5))
-                                        .foregroundStyle(.secondary)
-                                    Picker("Comfort", selection: $irritation) {
-                                        ForEach(IrritationLevel.allCases) { l in
-                                            Text(l.displayName).tag(l)
-                                        }
-                                    }
-                                    .pickerStyle(.segmented)
-                                    .labelsHidden()
-                                    .frame(width: 240)
-                                }
-                            }
-
-                            VStack(alignment: .leading, spacing: 6) {
-                                Text(L10n.t("备注（选填）", "Notes (Optional)"))
-                                    .font(.system(size: 12.5))
-                                    .foregroundStyle(.secondary)
-                                TextField(L10n.t("例如：有血点、泡沫偏干...", "e.g., weeper, dry lather..."), text: $processNote)
-                                    .textFieldStyle(.roundedBorder)
-                                    .font(.system(size: 13.5))
-                            }
-                        }
-                    }
+                    preparationSection
+                    coreShaveSection
+                    aftercareSection
+                    evaluationSection
                 }
                 .padding(22)
             }
@@ -580,7 +320,8 @@ struct EntryEditorSheet: View {
             .padding(.horizontal, 22)
             .padding(.vertical, 16)
         }
-        .frame(width: 780, height: 820)
+        .frame(minWidth: 440, idealWidth: 700, maxWidth: .infinity,
+               minHeight: 340, idealHeight: min(760, (NSScreen.main?.visibleFrame.height ?? 840) - 100), maxHeight: .infinity)
         .onAppear {
             loadInitialValues()
             installPasteMonitor()
@@ -591,6 +332,256 @@ struct EntryEditorSheet: View {
     }
 
     // MARK: - 拍照 / 传图多模态 AI 识别交互
+
+    private func editorSection<Content: View>(_ title: String, @ViewBuilder content: () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text(title).font(.headline)
+            content()
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(16)
+        .background(ShaveTheme.cardBackground(scheme), in: RoundedRectangle(cornerRadius: 15))
+    }
+
+    private var preparationSection: some View {
+        editorSection(L10n.t("剃前准备", "Preparation")) {
+            HStack(spacing: 20) {
+                Toggle(L10n.t("浴后", "Post-Shower"), isOn: $afterShower)
+                Toggle(L10n.t("热敷", "Hot Towel"), isOn: $hotTowel)
+            }
+            .toggleStyle(.checkbox)
+            GearAutocompleteField(
+                title: GearCategory.preShave.singularName,
+                category: .preShave,
+                text: $preShave,
+                placeholder: L10n.t("选填...", "Optional..."),
+                onSelectItem: { selected, inserted in
+                    selectedGearBindings[.preShave] = (inserted, selected)
+                }
+            )
+        }
+    }
+
+    private var coreShaveSection: some View {
+        editorSection(L10n.t("核心刮剃", "Shaving Setup")) {
+            GearAutocompleteField(
+                title: GearCategory.razor.singularName,
+                category: .razor,
+                text: $razor,
+                placeholder: L10n.t("搜索或输入剃须刀...", "Search or enter razor..."),
+                onSelectItem: { selected, inserted in
+                    selectedGearBindings[.razor] = (inserted, selected)
+                }
+            )
+
+            VStack(alignment: .leading, spacing: 8) {
+                GearAutocompleteField(
+                    title: GearCategory.blade.singularName,
+                    category: .blade,
+                    text: $bladeBase,
+                    placeholder: L10n.t("搜索或输入刀片...", "Search or enter blade..."),
+                    onSelectItem: { selected, inserted in
+                        selectedGearBindings[.blade] = (inserted, selected)
+                        bladeUseCount = store.suggestedNextUseCount(forBlade: inserted)
+                    }
+                )
+
+                HStack(spacing: 12) {
+                    Text(L10n.t("使用次数", "Use Count"))
+                        .font(.system(size: 12.5))
+                        .foregroundStyle(.secondary)
+
+                    Stepper(value: $bladeUseCount, in: 1...50) {
+                        Text(L10n.isEnglish ? L10n.ordinal(bladeUseCount) : "第 \(bladeUseCount) 次 (\(L10n.ordinal(bladeUseCount)))")
+                            .font(.system(size: 13.5, weight: .semibold, design: .monospaced))
+                            .foregroundStyle(ShaveTheme.accent)
+                    }
+
+                    Button {
+                        bladeUseCount = 1
+                    } label: {
+                        Label(L10n.t("换新刀片 (1st)", "Fresh Blade (1st)"), systemImage: "arrow.counterclockwise")
+                            .font(.system(size: 12.5))
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                }
+                .padding(.leading, 2)
+            }
+
+            GearAutocompleteField(
+                title: GearCategory.brush.singularName,
+                category: .brush,
+                text: $brush,
+                placeholder: L10n.t("搜索或输入剃须刷...", "Search or enter brush..."),
+                onSelectItem: { selected, inserted in
+                    selectedGearBindings[.brush] = (inserted, selected)
+                }
+            )
+            GearAutocompleteField(
+                title: GearCategory.soap.singularName,
+                category: .soap,
+                text: $soap,
+                placeholder: L10n.t("搜索或输入剃须皂...", "Search or enter soap..."),
+                onSelectItem: { selected, inserted in
+                    selectedGearBindings[.soap] = (inserted, selected)
+                }
+            )
+            GearAutocompleteField(
+                title: GearCategory.bowl.singularName,
+                category: .bowl,
+                text: $bowlName,
+                placeholder: L10n.t("选填...", "Optional..."),
+                onSelectItem: { selected, inserted in
+                    selectedGearBindings[.bowl] = (inserted, selected)
+                }
+            )
+            methodChoices(L10n.t("取皂方式", "Loading"), options: SoapLoadingMethod.allCases,
+                          selection: $loadingMethod, label: { $0.displayName })
+            methodChoices(L10n.t("起泡方式", "Lathering"), options: LatheringMethod.allCases,
+                          selection: $latheringMode, label: { $0.shortDisplayName })
+        }
+    }
+
+    private func methodChoices<Option: Hashable>(_ title: String, options: [Option],
+                                                  selection: Binding<Option>, label: @escaping (Option) -> String) -> some View {
+        HStack(spacing: 7) {
+            Text(title).font(.subheadline).frame(width: 90, alignment: .leading)
+            ForEach(options, id: \.self) { option in
+                let selected = selection.wrappedValue == option
+                Button {
+                    selection.wrappedValue = option
+                } label: {
+                    HStack(spacing: 4) {
+                        if selected { Image(systemName: "checkmark") }
+                        Text(label(option))
+                    }
+                    .padding(.horizontal, 9).padding(.vertical, 5)
+                    .background(selected ? ShaveTheme.accentSoft : ShaveTheme.subtleSurface(scheme), in: Capsule())
+                    .foregroundStyle(selected ? ShaveTheme.accent : .primary)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(label(option))
+                .accessibilityAddTraits(selected ? .isSelected : [])
+            }
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(title)
+    }
+
+    private var aftercareSection: some View {
+        editorSection(L10n.t("剃后护理", "Aftercare")) {
+            Toggle(L10n.t("明矾", "Alum Block"), isOn: $useAlum).toggleStyle(.checkbox)
+            GearAutocompleteField(
+                title: GearCategory.afterShave.singularName,
+                category: .afterShave,
+                text: $afterShave,
+                placeholder: L10n.t("选填...", "Optional..."),
+                onSelectItem: { selected, inserted in
+                    selectedGearBindings[.afterShave] = (inserted, selected)
+                }
+            )
+        }
+    }
+
+    private var evaluationSection: some View {
+        editorSection(L10n.t("过程与评价", "Passes & Evaluation")) {
+            if isAdjustableRazor {
+                TagPill(text: L10n.t("可调刀", "Adjustable"), color: ShaveTheme.accent)
+            }
+            HStack(alignment: .top, spacing: 10) {
+                ForEach(ShavePassType.allCases) { pass in
+                    let isOn = selectedPasses[pass] != nil
+                    VStack(spacing: 7) {
+                        Button {
+                            if isOn {
+                                selectedPasses.removeValue(forKey: pass)
+                            } else {
+                                selectedPasses[pass] = ""
+                            }
+                        } label: {
+                            HStack(spacing: 6) {
+                                Image(systemName: isOn ? "checkmark.circle.fill" : "circle")
+                                    .font(.system(size: 13.5))
+                                Text(pass.displayName)
+                                    .font(.system(size: 14, weight: .semibold))
+                            }
+                            .frame(maxWidth: .infinity, minHeight: 40)
+                            .background(
+                                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                    .fill(isOn ? ShaveTheme.accent : ShaveTheme.subtleSurface(scheme))
+                            )
+                            .foregroundStyle(isOn ? Color.white : .primary)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .frame(maxWidth: .infinity, minHeight: 40)
+                        .contentShape(Rectangle())
+
+                        if isAdjustableRazor {
+                            if isOn {
+                                HStack(spacing: 5) {
+                                    Text(L10n.t("档位", "Set"))
+                                        .font(.system(size: 12))
+                                        .foregroundStyle(.secondary)
+                                    TextField("5", text: Binding(
+                                        get: { selectedPasses[pass] ?? "" },
+                                        set: { selectedPasses[pass] = $0 }
+                                    ))
+                                    .textFieldStyle(.roundedBorder)
+                                    .font(.system(size: 13, design: .monospaced))
+                                    .frame(width: 58)
+                                }
+                                .frame(height: 28)
+                            } else {
+                                Color.clear.frame(height: 28)
+                            }
+                        }
+                    }
+                    .frame(maxWidth: .infinity)
+                }
+            }
+
+            VStack(alignment: .leading, spacing: 12) {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(L10n.t("剃须效果", "Closeness"))
+                        .font(.system(size: 12.5))
+                        .foregroundStyle(.secondary)
+                    Picker("Closeness", selection: $shaveResult) {
+                        ForEach(ShaveResult.allCases) { r in
+                            Text(r.displayName).tag(r)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                    .frame(width: 250)
+                }
+
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(L10n.t("刺激程度", "Comfort"))
+                        .font(.system(size: 12.5))
+                        .foregroundStyle(.secondary)
+                    Picker("Comfort", selection: $irritation) {
+                        ForEach(IrritationLevel.allCases) { l in
+                            Text(l.displayName).tag(l)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                    .frame(width: 240)
+                }
+            }
+
+            VStack(alignment: .leading, spacing: 6) {
+                Text(L10n.t("备注（选填）", "Notes (Optional)"))
+                    .font(.system(size: 12.5))
+                    .foregroundStyle(.secondary)
+                TextField(L10n.t("例如：有血点、泡沫偏干...", "e.g., weeper, dry lather..."), text: $processNote)
+                    .textFieldStyle(.roundedBorder)
+                    .font(.system(size: 13.5))
+            }
+        }
+    }
 
     private func installPasteMonitor() {
         removePasteMonitor()
@@ -1078,14 +1069,15 @@ struct GearAutocompleteField: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text(title)
-                .font(.system(size: 12.5, weight: .semibold))
-                .foregroundStyle(.secondary)
-
             HStack(spacing: 7) {
+                Text(title)
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 90, alignment: .leading)
                 HStack(spacing: 6) {
                     TextField(placeholder, text: $text)
                         .textFieldStyle(.plain)
+                        .accessibilityLabel(title)
                         .font(.system(size: 13.5))
                         .focused($isFocused)
                         .onChange(of: text) { _, _ in
@@ -1110,11 +1102,11 @@ struct GearAutocompleteField: View {
                 .padding(.horizontal, 11)
                 .padding(.vertical, 8.5)
                 .background(
-                    RoundedRectangle(cornerRadius: 9, style: .continuous)
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
                         .fill(ShaveTheme.subtleSurface(scheme))
                 )
                 .overlay(
-                    RoundedRectangle(cornerRadius: 9, style: .continuous)
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
                         .stroke(isFocused ? ShaveTheme.accent : ShaveTheme.cardBorder(scheme), lineWidth: isFocused ? 1.4 : 1)
                 )
 
@@ -1130,6 +1122,13 @@ struct GearAutocompleteField: View {
                             Text("[\(L10n.brandDisplay(item.brand))] \(item.model) (\(item.count))")
                         }
                     }
+                    Divider()
+                    Button(L10n.t("新建\(title)…", "New \(title)…")) {
+                        quickCreateError = nil
+                        newItemName = text
+                        newItemBrand = ""
+                        showQuickCreateAlert = true
+                    }
                 } label: {
                     Image(systemName: "chevron.down.circle")
                         .font(.system(size: 16))
@@ -1137,22 +1136,10 @@ struct GearAutocompleteField: View {
                         .contentShape(Rectangle())
                 }
                 .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
+                .accessibilityLabel(L10n.t("选择\(title)", "Select \(title)"))
                 .frame(width: 28)
                 .help(L10n.t("从器材库下拉选择", "Select from Gear Library"))
-
-                Button {
-                    newItemName = text
-                    newItemBrand = ""
-                    showQuickCreateAlert = true
-                } label: {
-                    Image(systemName: "plus.circle")
-                        .font(.system(size: 16))
-                        .frame(width: 28, height: 28)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .foregroundStyle(ShaveTheme.accent)
-                .help(L10n.t("新建\(title)", "Add New \(title)"))
             }
 
             if isExpanded && !candidates.isEmpty && (isFocused || isHoveringDropdown) {

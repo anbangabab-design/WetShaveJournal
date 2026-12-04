@@ -991,6 +991,28 @@ final class UpdateAndStatisticsTests: XCTestCase {
         XCTAssertEqual(resExact.selectedItems[.razor]?.material, "黄铜")
     }
 
+    func testIntervalBucketsUseFullTimelineBeforeFiltering() {
+        let dates = ["01", "02", "04", "07", "11", "16", "16"]
+        let entries = dates.enumerated().map { index, day in
+            JournalEntry(id: "e\(index)", date: "2026-12-\(day)", fields: [])
+        }
+        let snapshot = StatisticsEngine.buildSnapshot(
+            database: JournalDatabase(entries: Array(entries.reversed())), revision: 1, isEnglish: true
+        )
+        let expected: [ShaveIntervalBucket?] = [nil, .daily, .oneDayGap, .twoDayGap, .threeDayGap, .fourPlusDays, .fourPlusDays]
+        XCTAssertEqual(entries.map { snapshot.intervalByEntryID[$0.id] }, expected)
+        XCTAssertNil(ShaveIntervalBucket(calendarDays: 0))
+        XCTAssertEqual(snapshot.intervalBucketDistribution.map(\.name), ["Daily", "1-Day Gap", "2-Day Gap", "3-Day Gap", "4+ Days"])
+        XCTAssertEqual(snapshot.intervalBucketDistribution.map(\.count), [1, 1, 1, 1, 1])
+        var filters = JournalFilters()
+        XCTAssertEqual(filters.apply(to: entries, snapshot: snapshot).count, 7)
+        filters.searchText = "12-16"
+        filters.interval = .fourPlusDays
+        XCTAssertEqual(filters.apply(to: entries, snapshot: snapshot).map(\.id), ["e5", "e6"])
+        filters.interval = .threeDayGap
+        XCTAssertTrue(filters.apply(to: entries, snapshot: snapshot).isEmpty)
+    }
+
     func testStatisticsEngineV147RigorousDenominatorsAttributionContinuousMonthsAndBladeCycles() {
         let entries = [
             // 2025-11-01：单刀单片，无痛 BBS，热敷是，记录 1st
@@ -1044,10 +1066,10 @@ final class UpdateAndStatisticsTests: XCTestCase {
         XCTAssertEqual(bbComfort?.painlessCount, 2)
         XCTAssertNil(snapshot.razorComfortStats.first { $0.displayName.contains("Overlander") })
 
-        // 3. 去重日历日间隔：11-01→11-02 (1天), 11-02→01-05 (64天 -> 4天+), 01-05→01-08 (3天)
-        XCTAssertEqual(snapshot.intervalBucketDistribution.first(where: { $0.name == "1 天" })?.count, 1)
-        XCTAssertEqual(snapshot.intervalBucketDistribution.first(where: { $0.name == "3 天" })?.count, 1)
-        XCTAssertEqual(snapshot.intervalBucketDistribution.first(where: { $0.name == "4 天+" })?.count, 1)
+        // 3. 去重日历日间隔：11-01→11-02 (1天), 11-02→01-05 (64天 -> 隔数日), 01-05→01-08 (3天)
+        XCTAssertEqual(snapshot.intervalBucketDistribution.first(where: { $0.name == "日刮" })?.count, 1)
+        XCTAssertEqual(snapshot.intervalBucketDistribution.first(where: { $0.name == "隔两日" })?.count, 1)
+        XCTAssertEqual(snapshot.intervalBucketDistribution.first(where: { $0.name == "隔数日" })?.count, 1)
 
         // 4. 刀片寿命严格区分完整轮次 vs 进行中轮次
         let astra = snapshot.bladeLongevityStats.first { $0.bladeName == "Astra SP" }

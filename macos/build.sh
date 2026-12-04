@@ -2,9 +2,9 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
-VERSION="1.4.9"
+VERSION="1.4.9.1"
 BUNDLE_SHORT_VERSION="$(cut -d. -f1-3 <<< "$VERSION")"
-BUILD_NUM="29"
+BUILD_NUM="30"
 APP_NAME="WetShaveJournal"
 ARCH_TAG="arm64"
 STAGE_DIR="/tmp/WetShaveJournal_stage"
@@ -153,7 +153,7 @@ if [ "$OUTPUT_REL_DIR" != "$OUTPUT_APP_DIR" ]; then
 fi
 
 # 尝试同步更新 /Applications/WetShaveJournal.app（若权限允许）
-if [ -w "/Applications" ]; then
+if [ "${WSJ_SKIP_INSTALL:-0}" != "1" ] && [ -w "/Applications" ]; then
   if rm -rf "$SYS_APP" 2>/dev/null && ditto "$APP" "$SYS_APP" 2>/dev/null; then
     echo "Updated $SYS_APP to v${VERSION} (Build ${BUILD_NUM})."
   fi
