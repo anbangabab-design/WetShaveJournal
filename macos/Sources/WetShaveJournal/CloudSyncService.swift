@@ -29,12 +29,22 @@ struct CloudSyncResult: Codable, Equatable, Sendable {
     var errorMessage: String? = nil
     var photoSyncFailures: Int? = nil
     var logoSyncFailures: Int? = nil
+    var legacyGearPhotoSyncFailures: Int? = nil
 
     var totalPulledEntries: Int { entriesAdded + entriesUpdated }
     var totalPulledRules: Int { rulesAdded + rulesUpdated }
     var totalSyncedLogos: Int { logosPulled + logosPushed }
 
     func summaryText(isEnglish: Bool) -> String {
+        let summary = primarySummaryText(isEnglish: isEnglish)
+        guard let legacy = legacyGearPhotoSyncFailures, legacy > 0 else { return summary }
+        let journalSummary = status == .upToDate ? (isEnglish ? "Journal is up to date" : "日记已同步") : summary
+        return isEnglish
+            ? "\(journalSummary) · Legacy gear photos pending (\(legacy))"
+            : "\(journalSummary) · 历史器材图片有 \(legacy) 张待同步"
+    }
+
+    private func primarySummaryText(isEnglish: Bool) -> String {
         switch status {
         case .disabled:
             return isEnglish ? "Cloud sync disabled" : "云盘同步未开启"
@@ -118,7 +128,8 @@ struct CloudSyncResult: Codable, Equatable, Sendable {
 
 struct CloudMergeOutput {
     var attachmentError: String?
-    var activePhotoHashes: Set<String> = []
+    var entryPhotoHashes: Set<String> = []
+    var gearPhotoHashes: Set<String> = []
     var mergedObject: [String: Any]
     var entriesAdded: Int = 0
     var entriesUpdated: Int = 0
@@ -250,27 +261,36 @@ enum CloudSyncService {
         let localPhotos = PhotoStorageService(dataDirectory: localRepository.dataDirectoryURL)
         let cloudPhotos = PhotoStorageService(dataDirectory: cloudSyncDirectory)
         var photoFailures = 0
+        var legacyGearPhotoFailures = 0
         var transfers = 0
         var mayPublish = true
-        for hash in merge.activePhotoHashes.sorted() {
-            let local = try? localPhotos.verifiedBytes(hash: hash)
-            let remoteOK = cloudPhotos.verifyPhoto(hash: hash)
-            do {
-                if let local, !remoteOK {
-                    try cloudPhotos.storeVerified(local, hash: hash)
-                    guard cloudPhotos.verifyPhoto(hash: hash) else { throw CocoaError(.fileReadCorruptFile) }
-                    transfers += 1
-                } else if local == nil {
-                    try localPhotos.storeVerified(cloudPhotos.verifiedBytes(hash: hash), hash: hash)
-                    guard localPhotos.verifyPhoto(hash: hash) else { throw CocoaError(.fileReadCorruptFile) }
-                    transfers += 1
+        let gearOnlyHashes = merge.gearPhotoHashes.subtracting(merge.entryPhotoHashes)
+        // Publish required attachments first so legacy photos never delay the journal write.
+        func transferPhotos(_ hashes: Set<String>, requiredForPublication: Bool) {
+            for hash in hashes.sorted() {
+                let local = try? localPhotos.verifiedBytes(hash: hash)
+                let remoteOK = cloudPhotos.verifyPhoto(hash: hash)
+                do {
+                    if let local, !remoteOK {
+                        try cloudPhotos.storeVerified(local, hash: hash)
+                        guard cloudPhotos.verifyPhoto(hash: hash) else { throw CocoaError(.fileReadCorruptFile) }
+                        transfers += 1
+                    } else if local == nil {
+                        try localPhotos.storeVerified(cloudPhotos.verifiedBytes(hash: hash), hash: hash)
+                        guard localPhotos.verifyPhoto(hash: hash) else { throw CocoaError(.fileReadCorruptFile) }
+                        transfers += 1
+                    }
+                } catch {
+                    if requiredForPublication {
+                        photoFailures += 1
+                        if !remoteOK { mayPublish = false }
+                    } else {
+                        legacyGearPhotoFailures += 1
+                    }
                 }
-            } catch {
-                photoFailures += 1
-                // Keep remote JSON at its prior generation until every outgoing blob is available.
-                if !remoteOK { mayPublish = false }
             }
         }
+        transferPhotos(merge.entryPhotoHashes, requiredForPublication: true)
 
         // 5. 若有任一侧需要写入，先落盘备份再原子替换
         let needWriteLocal = merge.localDidChange || (!localExists && remoteExists)
@@ -328,6 +348,8 @@ enum CloudSyncService {
             }
         }
 
+        transferPhotos(gearOnlyHashes, requiredForPublication: false)
+
         // 6. 双向增量同步 CustomLogos/
         let logoSync = syncCustomLogos(
             localDataDir: localRepository.dataDirectoryURL,
@@ -351,7 +373,8 @@ enum CloudSyncService {
             localDidChange: needWriteLocal,
             remoteDidChange: needWriteRemote,
             photoSyncFailures: photoFailures > 0 ? photoFailures : nil,
-            logoSyncFailures: logoSync.failed > 0 ? logoSync.failed : nil
+            logoSyncFailures: logoSync.failed > 0 ? logoSync.failed : nil,
+            legacyGearPhotoSyncFailures: legacyGearPhotoFailures > 0 ? legacyGearPhotoFailures : nil
         )
     }
 
@@ -612,7 +635,8 @@ enum CloudSyncService {
                 if !photos.isEmpty {
                     mergedRoot["photoAttachments"] = try JSONSerialization.jsonObject(with: JSONEncoder().encode(photos))
                 }
-                output.activePhotoHashes = photos.activeHashes(entryIDs: Set(mergedEntriesByID.keys))
+                output.entryPhotoHashes = photos.activeEntryHashes(entryIDs: Set(mergedEntriesByID.keys))
+                output.gearPhotoHashes = photos.activeGearHashes
             } catch {
                 output.attachmentError = error.localizedDescription
                 return output

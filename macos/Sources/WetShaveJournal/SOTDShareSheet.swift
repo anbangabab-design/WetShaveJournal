@@ -8,6 +8,7 @@ struct SOTDShareSheet: View {
     @EnvironmentObject var store: JournalStore
     @Environment(\.dismiss) private var dismiss
     @Environment(\.colorScheme) private var scheme
+    @ObservedObject private var brandLogos = BrandLogoCache.shared
 
     let entry: JournalEntry
 
@@ -252,24 +253,9 @@ struct SOTDShareSheet: View {
                         // 小红书 3:4 防溢出降级提示 + 一键切自动适配
                         if let plan = renderedCard?.plan, options.aspect == .xiaohongshu3x4, plan.degradationTier != .none {
                             VStack(alignment: .leading, spacing: 8) {
-                                HStack(spacing: 6) {
-                                    Image(systemName: plan.foldedGearCount > 0 ? "exclamationmark.triangle.fill" : "sparkles")
-                                        .foregroundStyle(plan.foldedGearCount > 0 ? ShaveTheme.amber : ShaveTheme.accent)
-                                    Text(
-                                        plan.foldedGearCount > 0
-                                            ? L10n.t("3:4 竖版已折叠 \(plan.foldedGearCount) 项装备", "3:4 Folded \(plan.foldedGearCount) Gear Item(s)")
-                                            : (plan.degradationTier == .omitSecondarySpecs
-                                                ? L10n.t("3:4 竖版已自动精简次要规格", "3:4 Compacted Secondary Specs")
-                                                : L10n.t("3:4 竖版已自动收紧留白与照片高度", "3:4 Compacted Spacing & Photo"))
-                                    )
+                                Text(fixedCanvasNotice(for: plan))
                                     .font(.system(size: 12.5, weight: .semibold))
-                                }
-
-                                if plan.foldedGearCount > 0 || plan.noteWasTruncated {
-                                    Text(L10n.t("内容较多，已自动适配 3:4 固定画幅防截断。切换到「自动适配」即可导出无折叠完整版。", "Overflow prevented for fixed 3:4 frame. Switch to Auto Fit for the complete unfolded card."))
-                                        .font(.system(size: 11.5))
-                                        .foregroundStyle(.secondary)
-                                }
+                                    .foregroundStyle(.secondary)
 
                                 Button {
                                     options.aspect = .autoFit
@@ -343,27 +329,48 @@ struct SOTDShareSheet: View {
             statusBanner = nil
             rerenderCard()
         }
+        .onChange(of: brandLogos.cacheRevision) { _, _ in
+            rerenderCard()
+        }
     }
 
     private var previewPane: some View {
-        ScrollView([.horizontal, .vertical]) {
-            VStack {
-                if isLoadingPhoto && renderedCard == nil {
-                    ProgressView()
-                        .controlSize(.large)
-                        .padding(60)
-                } else if let card = renderedCard {
+        GeometryReader { viewport in
+            Group {
+                if let card = renderedCard {
+                    let size = Self.previewSize(for: card.plan.canvasSize, in: viewport.size)
                     Image(nsImage: card.nsImage)
                         .resizable()
                         .interpolation(.high)
-                        .aspectRatio(contentMode: .fit)
-                        .frame(maxWidth: min(640, card.plan.canvasSize.width), maxHeight: 680)
-                        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        .frame(width: size.width, height: size.height)
                         .shadow(color: Color.black.opacity(scheme == .dark ? 0.45 : 0.16), radius: 18, y: 8)
-                        .padding(28)
+                } else if isLoadingPhoto {
+                    ProgressView().controlSize(.large)
                 }
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .frame(width: viewport.size.width, height: viewport.size.height)
+        }
+    }
+
+    static func previewSize(for canvas: CGSize, in viewport: CGSize) -> CGSize {
+        guard canvas.width > 0, canvas.height > 0 else { return .zero }
+        let margin: CGFloat = 28
+        let availableWidth = max(0, viewport.width - margin * 2)
+        let availableHeight = max(0, viewport.height - margin * 2)
+        let scale = min(1, availableWidth / canvas.width, availableHeight / canvas.height)
+        return CGSize(width: canvas.width * scale, height: canvas.height * scale)
+    }
+
+    private func fixedCanvasNotice(for plan: SOTDShareLayoutPlan) -> String {
+        switch plan.degradationTier {
+        case .none:
+            return ""
+        case .compactNames:
+            return L10n.t("3:4 将较长的装备名称收为一行。", "3:4 limits long gear names to one line.")
+        case .shortenNote:
+            return L10n.t("3:4 缩短了装备名称和备注。", "3:4 shortened gear names and the note.")
+        case .foldOverflowGear:
+            return L10n.t("3:4 已折叠 \(plan.foldedGearCount) 项装备。", "3:4 folded \(plan.foldedGearCount) gear items.")
         }
     }
 

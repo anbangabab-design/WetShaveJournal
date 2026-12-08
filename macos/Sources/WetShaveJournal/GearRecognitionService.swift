@@ -121,18 +121,6 @@ private struct NaturalSOTDPayload: Decodable {
     let note: String?
 }
 
-private struct PhotoSOTDPayload: Decodable {
-    let razor: String?
-    let blade: String?
-    let brush: String?
-    let soap: String?
-    let bowl: String?
-    let preShave: String?
-    let afterShave: String?
-    let uncertainNote: String?
-    let note: String?
-}
-
 private struct SetupRecommendationPayload: Decodable {
     let razorId: String?
     let bladeId: String?
@@ -424,78 +412,6 @@ enum SetupAdvisorCodec {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmed.isEmpty || trimmed.lowercased() == "null" { return nil }
         return trimmed
-    }
-}
-
-// MARK: - SOTD 照片等比缩放与 JPEG 压缩工具（长边 <= 1280px，质量 0.82，节省 Token 并提速）
-
-enum SOTDPhotoCompressor {
-    static func compressToJPEGDataURL(
-        image: NSImage,
-        maxLongEdge: CGFloat = 1280,
-        quality: CGFloat = 0.82
-    ) -> String? {
-        let pixelSize: CGSize = {
-            if let cg = image.cgImage(forProposedRect: nil, context: nil, hints: nil),
-               cg.width > 0, cg.height > 0 {
-                return CGSize(width: cg.width, height: cg.height)
-            }
-            let maxRepW = image.representations.map(\.pixelsWide).max() ?? 0
-            let maxRepH = image.representations.map(\.pixelsHigh).max() ?? 0
-            if maxRepW > 0, maxRepH > 0 {
-                return CGSize(width: maxRepW, height: maxRepH)
-            }
-            return image.size
-        }()
-
-        guard pixelSize.width > 0, pixelSize.height > 0 else { return nil }
-
-        let longEdge = max(pixelSize.width, pixelSize.height)
-        let scale = longEdge > maxLongEdge ? (maxLongEdge / longEdge) : 1.0
-        let targetWidth = max(1, Int((pixelSize.width * scale).rounded()))
-        let targetHeight = max(1, Int((pixelSize.height * scale).rounded()))
-
-        guard let rep = NSBitmapImageRep(
-            bitmapDataPlanes: nil,
-            pixelsWide: targetWidth,
-            pixelsHigh: targetHeight,
-            bitsPerSample: 8,
-            samplesPerPixel: 4,
-            hasAlpha: true,
-            isPlanar: false,
-            colorSpaceName: .deviceRGB,
-            bytesPerRow: 0,
-            bitsPerPixel: 0
-        ) else {
-            return nil
-        }
-        rep.size = NSSize(width: targetWidth, height: targetHeight)
-
-        NSGraphicsContext.saveGraphicsState()
-        guard let ctx = NSGraphicsContext(bitmapImageRep: rep) else {
-            NSGraphicsContext.restoreGraphicsState()
-            return nil
-        }
-        NSGraphicsContext.current = ctx
-        ctx.imageInterpolation = .high
-        NSColor.white.setFill()
-        NSRect(x: 0, y: 0, width: targetWidth, height: targetHeight).fill()
-        image.draw(
-            in: NSRect(x: 0, y: 0, width: targetWidth, height: targetHeight),
-            from: .zero,
-            operation: .sourceOver,
-            fraction: 1.0
-        )
-        ctx.flushGraphics()
-        NSGraphicsContext.restoreGraphicsState()
-
-        guard let jpegData = rep.representation(
-            using: .jpeg,
-            properties: [.compressionFactor: NSNumber(value: Double(quality))]
-        ), !jpegData.isEmpty else {
-            return nil
-        }
-        return "data:image/jpeg;base64,\(jpegData.base64EncodedString())"
     }
 }
 
@@ -1231,77 +1147,6 @@ actor WebGearRecognizer {
             result: Self.cleanStr(parsed.result).flatMap(ShaveResult.init(rawValue:)),
             irritation: Self.cleanStr(parsed.irritation).flatMap(IrritationLevel.init(rawValue:)),
             note: Self.cleanStr(parsed.note)
-        )
-    }
-
-    // MARK: - AI 功能 ②-B：SOTD 拍照 / 传图多模态装备识别
-
-    func recognizeSOTDPhoto(
-        imageDataURL: String,
-        catalog: [GearCategory: [String]],
-        aiConfig: AIConfig
-    ) async throws -> AIPhotoSOTDResult {
-        guard aiConfig.isReady else { throw AIClientError.apiNotEnabled }
-
-        let catalogDesc = GearCategory.allCases.map { cat in
-            let names = (catalog[cat] ?? []).prefix(60).joined(separator: " | ")
-            return "\(cat.rawValue): \(names.isEmpty ? "(空)" : names)"
-        }.joined(separator: "\n")
-
-        let langHint = L10n.isEnglish ? "English" : "Simplified Chinese"
-
-        let systemPrompt = """
-        You are an expert traditional wet-shaving gear archivist identifying shaving gear from a SOTD (Shave of the Day) photo.
-        Return ONLY a valid JSON object (no markdown fences, no commentary) using these exact keys:
-        {
-          "razor": exact matching name from the user's catalog, or clearly visible brand + model if not in catalog (or null),
-          "blade": exact matching base blade name from the user's catalog WITHOUT 1st/2nd suffix, or clearly visible blade name (or null),
-          "brush": exact matching name from the user's catalog, or clearly visible brush name (or null),
-          "soap": exact matching name from the user's catalog, or clearly visible soap name (or null),
-          "bowl": exact matching name from the user's catalog, or clearly visible shaving bowl name (or null),
-          "preShave": exact matching name from the user's catalog, or clearly visible pre-shave name (or null),
-          "afterShave": exact matching name from the user's catalog, or clearly visible aftershave name (or null),
-          "uncertainNote": short reminder in \(langHint) about any uncertain, partially obscured, or visually ambiguous items (or null if all recognized items are confident)
-        }
-        HARD RULES (MUST OBEY):
-        1. ALWAYS prioritize exact names from the user's in-hand gear catalog below whenever an item in the photo matches one.
-        2. If a category is NOT shown in the photo or is too blurry/obscured to recognize reliably, return null. NEVER fabricate or guess items not present in the photo.
-        3. For "blade", return ONLY the base blade name (no 1st/2nd/3rd use count).
-        4. If an item is ambiguous between candidates or partially occluded, briefly remind the user to verify it in "uncertainNote".
-        """
-
-        let userText = """
-        User's current in-hand gear catalog:
-        \(catalogDesc)
-
-        Please inspect the attached SOTD photo, match visible gear against the catalog above first, leave absent or unclear categories as null, and return the JSON object only.
-        """
-
-        let completion = try await client.chatCompletion(
-            system: systemPrompt,
-            user: userText,
-            imageDataURL: imageDataURL,
-            config: aiConfig,
-            useWebSearch: false,
-            useAuditTimeout: false,
-            temperature: 0.1
-        )
-
-        let jsonStr = AIClient.extractJSONObjectString(from: completion.content)
-        guard let data = jsonStr.data(using: .utf8),
-              let parsed = try? JSONDecoder().decode(PhotoSOTDPayload.self, from: data) else {
-            throw AIClientError.invalidResponse
-        }
-
-        return AIPhotoSOTDResult(
-            razor: Self.cleanStr(parsed.razor),
-            blade: Self.cleanStr(parsed.blade),
-            brush: Self.cleanStr(parsed.brush),
-            soap: Self.cleanStr(parsed.soap),
-            bowl: Self.cleanStr(parsed.bowl),
-            preShave: Self.cleanStr(parsed.preShave),
-            afterShave: Self.cleanStr(parsed.afterShave),
-            uncertainNote: Self.cleanStr(parsed.uncertainNote) ?? Self.cleanStr(parsed.note)
         )
     }
 

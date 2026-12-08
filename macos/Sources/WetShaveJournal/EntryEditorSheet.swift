@@ -18,18 +18,15 @@ struct EntryEditorSheet: View {
     @State private var naturalStatusMessage: String? = nil
     @State private var naturalStatusIsError: Bool = false
 
-    // SOTD 多图挂载 + 按需单图 AI 识别装备
+    // SOTD 多图挂载
     @State private var attachedHashes: [String] = []
     @State private var initialPersistedHashes: Set<String> = []
     @State private var initialCoverHash: String? = nil
     @State private var coverHash: String? = nil
     @State private var stagedPhotoDataByHash: [String: Data] = [:]
     @State private var stagedThumbByHash: [String: CGImage] = [:]
-    @State private var aiTargetPhotoHash: String? = nil
     @State private var isImportingPhotos: Bool = false
     @State private var isPhotoDropTargeted: Bool = false
-    @State private var isRecognizingPhoto: Bool = false
-    @State private var recognizingPhotoHash: String? = nil
     @State private var photoStatusMessage: String? = nil
     @State private var photoStatusIsError: Bool = false
     @State private var photoStatusIsWarning: Bool = false
@@ -137,7 +134,7 @@ struct EntryEditorSheet: View {
                         }
                     }
 
-                    // SOTD 照片附件区（支持多选、拖拽、⌘V 粘贴、主图、移除、灯箱预览与按需单图 AI 识别）
+                    // SOTD 照片附件区（支持多选、拖拽、⌘V 粘贴、主图、移除与灯箱预览）
                     photoAttachmentSection
 
                     preparationSection
@@ -193,8 +190,6 @@ struct EntryEditorSheet: View {
                 .environmentObject(store)
         }
     }
-
-    // MARK: - 拍照 / 传图多模态 AI 识别交互
 
     private func editorSection<Content: View>(_ title: String, @ViewBuilder content: () -> Content) -> some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -453,11 +448,6 @@ struct EntryEditorSheet: View {
         return attachedHashes.first
     }
 
-    private var effectiveAITargetHash: String? {
-        if let aiTargetPhotoHash, attachedHashes.contains(aiTargetPhotoHash) { return aiTargetPhotoHash }
-        return effectiveCoverHash ?? attachedHashes.first
-    }
-
     private var photoAttachmentSection: some View {
         VStack(alignment: .leading, spacing: 10) {
             VStack(alignment: .leading, spacing: 10) {
@@ -498,63 +488,6 @@ struct EntryEditorSheet: View {
                         .buttonStyle(.bordered)
                         .disabled(isImportingPhotos)
 
-                        if let targetHash = effectiveAITargetHash {
-                            if attachedHashes.count > 1 {
-                                Menu {
-                                    ForEach(Array(attachedHashes.enumerated()), id: \.element) { idx, hash in
-                                        let isCover = (hash == effectiveCoverHash)
-                                        Button {
-                                            aiTargetPhotoHash = hash
-                                            Task { await runPhotoRecognition(for: hash) }
-                                        } label: {
-                                            Text(
-                                                isCover
-                                                    ? L10n.t("第 \(idx + 1) 张（主图）", "Photo #\(idx + 1) (Cover)")
-                                                    : L10n.t("第 \(idx + 1) 张", "Photo #\(idx + 1)")
-                                            )
-                                        }
-                                    }
-                                } label: {
-                                    HStack(spacing: 5) {
-                                        if isRecognizingPhoto {
-                                            ProgressView().controlSize(.small)
-                                        } else {
-                                            Image(systemName: "sparkles")
-                                                .font(.system(size: 12))
-                                        }
-                                        Text(isRecognizingPhoto ? L10n.t("识别中...", "Identifying...") : L10n.t("AI 识别装备", "Identify Gear"))
-                                            .font(.system(size: 12.5, weight: .semibold))
-                                    }
-                                    .foregroundStyle(.white)
-                                    .padding(.horizontal, 10)
-                                    .padding(.vertical, 5)
-                                    .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(ShaveTheme.accent))
-                                }
-                                .menuStyle(.borderlessButton)
-                                .fixedSize()
-                                .disabled(isRecognizingPhoto || isImportingPhotos)
-                                .help(L10n.t("选择任一张已挂载照片触发单图 AI 识别填表", "Choose any attached photo for on-demand AI gear recognition"))
-                            } else {
-                                Button {
-                                    Task { await runPhotoRecognition(for: targetHash) }
-                                } label: {
-                                    HStack(spacing: 5) {
-                                        if isRecognizingPhoto {
-                                            ProgressView().controlSize(.small)
-                                        } else {
-                                            Image(systemName: "sparkles")
-                                                .font(.system(size: 12))
-                                        }
-                                        Text(isRecognizingPhoto ? L10n.t("识别中...", "Identifying...") : L10n.t("AI 识别装备", "Identify Gear"))
-                                            .font(.system(size: 12.5, weight: .semibold))
-                                    }
-                                }
-                                .buttonStyle(.borderedProminent)
-                                .tint(ShaveTheme.accent)
-                                .disabled(isRecognizingPhoto || isImportingPhotos)
-                                .help(L10n.t("主动触发单图 AI 识别并预填下方装备表单", "Manually run AI gear recognition on this photo"))
-                            }
-                        }
                     }
                 }
 
@@ -573,8 +506,8 @@ struct EntryEditorSheet: View {
                             Text(L10n.t("添加今日 SOTD 实拍照片", "Attach SOTD Photos"))
                                 .font(.system(size: 13, weight: .semibold))
                             Text(L10n.t(
-                                "支持多选文件、拖拽多张照片到此处，或直接按 ⌘V 粘贴；挂载后可按需点选任一张手动 AI 识别填表",
-                                "Pick multiple files, drag & drop photos here, or press ⌘V to paste. Run AI gear recognition on demand on any photo."
+                                "支持多选文件、拖拽多张照片到此处，或直接按 ⌘V 粘贴",
+                                "Pick multiple files, drag & drop photos here, or press ⌘V to paste."
                             ))
                             .font(.system(size: 11.5))
                             .foregroundStyle(.secondary)
@@ -591,14 +524,10 @@ struct EntryEditorSheet: View {
                         HStack(spacing: 10) {
                             ForEach(Array(attachedHashes.enumerated()), id: \.element) { idx, hash in
                                 let isCover = (hash == effectiveCoverHash)
-                                let isSelectedForAI = (hash == effectiveAITargetHash)
-                                let isThisRecognizing = isRecognizingPhoto && recognizingPhotoHash == hash
                                 entryEditorPhotoTile(
                                     hash: hash,
                                     index: idx,
-                                    isCover: isCover,
-                                    isSelectedForAI: isSelectedForAI,
-                                    isThisRecognizing: isThisRecognizing
+                                    isCover: isCover
                                 )
                             }
                         }
@@ -606,8 +535,8 @@ struct EntryEditorSheet: View {
                     }
 
                     Text(L10n.t(
-                        "保存时生成 2048px 优化副本入库 · 移除仅撤引用不删原文件 · 点击缩略图打开灯箱，点击「AI 识别」按需填表",
-                        "Saves 2048px optimized copies on submit · Removing only detaches the reference · Click thumbnail for Lightbox or Identify for on-demand AI fill"
+                        "保存时生成 2048px 优化副本入库 · 移除仅撤引用不删原文件 · 点击缩略图打开灯箱",
+                        "Saves 2048px optimized copies on submit · Removing only detaches the reference · Click thumbnail for Lightbox"
                     ))
                     .font(.system(size: 11))
                     .foregroundStyle(.tertiary)
@@ -655,9 +584,7 @@ struct EntryEditorSheet: View {
     private func entryEditorPhotoTile(
         hash: String,
         index: Int,
-        isCover: Bool,
-        isSelectedForAI: Bool,
-        isThisRecognizing: Bool
+        isCover: Bool
     ) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             ZStack(alignment: .topTrailing) {
@@ -712,8 +639,8 @@ struct EntryEditorSheet: View {
                 .overlay(
                     RoundedRectangle(cornerRadius: 9, style: .continuous)
                         .stroke(
-                            (isSelectedForAI && attachedHashes.count > 1) ? ShaveTheme.accent : ShaveTheme.cardBorder(scheme),
-                            lineWidth: (isSelectedForAI && attachedHashes.count > 1) ? 1.8 : 1
+                            ShaveTheme.cardBorder(scheme),
+                            lineWidth: 1
                         )
                         .allowsHitTesting(false)
                 )
@@ -730,7 +657,6 @@ struct EntryEditorSheet: View {
                 }
                 .buttonStyle(.plain)
                 .padding(5)
-                .disabled(isRecognizingPhoto)
                 .help(L10n.t("移除附件（仅撤引用不删原文件）", "Remove attachment (keeps original file)"))
             }
 
@@ -752,30 +678,6 @@ struct EntryEditorSheet: View {
                 .buttonStyle(.plain)
                 .disabled(isCover)
 
-                Spacer(minLength: 2)
-
-                Button {
-                    aiTargetPhotoHash = hash
-                    Task { await runPhotoRecognition(for: hash) }
-                } label: {
-                    HStack(spacing: 2.5) {
-                        if isThisRecognizing {
-                            ProgressView().controlSize(.mini)
-                        } else {
-                            Image(systemName: "sparkles")
-                                .font(.system(size: 9.5))
-                        }
-                        Text(L10n.t("识别", "AI"))
-                            .font(.system(size: 10.5, weight: .semibold))
-                    }
-                    .foregroundStyle(isSelectedForAI ? ShaveTheme.accent : .primary)
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 3)
-                    .background(Capsule().fill(isSelectedForAI ? ShaveTheme.accentSoft : ShaveTheme.subtleSurface(scheme)))
-                }
-                .buttonStyle(.plain)
-                .disabled(isRecognizingPhoto)
-                .help(L10n.t("使用这张照片触发单图 AI 识别填表", "Run AI gear recognition on this photo"))
             }
             .frame(width: 112)
         }
@@ -792,20 +694,12 @@ struct EntryEditorSheet: View {
                     Label(L10n.t("设为封面主图", "Set as Cover"), systemImage: "star")
                 }
             }
-            Button {
-                aiTargetPhotoHash = hash
-                Task { await runPhotoRecognition(for: hash) }
-            } label: {
-                Label(L10n.t("用此图 AI 识别装备", "Identify Gear with This Photo"), systemImage: "sparkles")
-            }
-            .disabled(isRecognizingPhoto)
             Divider()
             Button(role: .destructive) {
                 removeAttachedPhoto(hash)
             } label: {
                 Label(L10n.t("移除附件", "Remove Attachment"), systemImage: "trash")
             }
-            .disabled(isRecognizingPhoto)
         }
     }
 
@@ -840,9 +734,6 @@ struct EntryEditorSheet: View {
         stagedThumbByHash.removeValue(forKey: hash)
         if coverHash == hash {
             coverHash = attachedHashes.first
-        }
-        if aiTargetPhotoHash == hash {
-            aiTargetPhotoHash = effectiveCoverHash ?? attachedHashes.first
         }
     }
 
@@ -925,9 +816,6 @@ struct EntryEditorSheet: View {
                         if coverHash == nil {
                             coverHash = prepared.hash
                         }
-                        if aiTargetPhotoHash == nil {
-                            aiTargetPhotoHash = prepared.hash
-                        }
                         addedCount += 1
                     } else {
                         duplicateCount += 1
@@ -939,13 +827,13 @@ struct EntryEditorSheet: View {
                     photoStatusIsWarning = outcome.failedCount > 0
                     if outcome.failedCount > 0 {
                         photoStatusMessage = L10n.t(
-                            "已挂载 \(addedCount) 张照片（\(outcome.failedCount) 张读取失败）；如需填表请点击「AI 识别」",
-                            "Attached \(addedCount) photo(s) (\(outcome.failedCount) failed). Click Identify for on-demand AI fill."
+                            "已挂载 \(addedCount) 张照片（\(outcome.failedCount) 张读取失败）",
+                            "Attached \(addedCount) photo(s) (\(outcome.failedCount) failed)."
                         )
                     } else {
                         photoStatusMessage = L10n.t(
-                            "已挂载 \(addedCount) 张照片（保存时落盘入库）；如需填表请主动点击「AI 识别」",
-                            "Attached \(addedCount) photo(s) (saved on submit). Click Identify for on-demand AI fill."
+                            "已挂载 \(addedCount) 张照片（保存时落盘入库）",
+                            "Attached \(addedCount) photo(s) (saved on submit)."
                         )
                     }
                 } else if outcome.failedCount > 0 {
@@ -958,139 +846,6 @@ struct EntryEditorSheet: View {
                     photoStatusMessage = L10n.t("所选照片已在当前日记附件中，无需重复添加", "Selected photo(s) are already attached to this entry.")
                 }
             }
-        }
-    }
-
-    private func inHandCatalogNamesByCategory() -> [GearCategory: [String]] {
-        var result: [GearCategory: [String]] = [:]
-        for cat in GearCategory.allCases {
-            let items = store.gearItems(for: cat)
-            let preferred = items.filter { $0.status.isDefaultNormal || $0.status == .borrowed }
-            let others = items.filter { !$0.status.isDefaultNormal && $0.status != .borrowed }
-            let ordered = (preferred + others).map(\.name)
-            result[cat] = Array(ordered.prefix(60))
-        }
-        return result
-    }
-
-    private func runPhotoRecognition(for hash: String) async {
-        guard !isRecognizingPhoto else { return }
-
-        guard store.aiConfig.isReady else {
-            photoStatusIsError = true
-            photoStatusIsWarning = false
-            photoStatusMessage = L10n.t(
-                "请先在「外观与设置 → AI 识别接口」中启用并填写 API Key",
-                "Please enable and configure your AI API key in Settings first."
-            )
-            return
-        }
-
-        let sourceImage: NSImage?
-        if let stagedData = stagedPhotoDataByHash[hash] {
-            sourceImage = NSImage(data: stagedData)
-        } else if let bytes = try? store.photoStorage.verifiedBytes(hash: hash) {
-            sourceImage = NSImage(data: bytes)
-        } else {
-            sourceImage = nil
-        }
-
-        guard let image = sourceImage else {
-            photoStatusIsError = false
-            photoStatusIsWarning = true
-            photoStatusMessage = L10n.t(
-                "该照片尚未同步至本机，请先完成同步后再执行 AI 识别",
-                "This photo is pending sync locally. Sync first before running AI recognition."
-            )
-            return
-        }
-
-        guard let dataURL = SOTDPhotoCompressor.compressToJPEGDataURL(image: image, maxLongEdge: 1280, quality: 0.82) else {
-            photoStatusIsError = true
-            photoStatusIsWarning = false
-            photoStatusMessage = L10n.t("图片压缩失败，请尝试其他照片", "Failed to compress image for AI recognition.")
-            return
-        }
-
-        isRecognizingPhoto = true
-        recognizingPhotoHash = hash
-        aiTargetPhotoHash = hash
-        photoStatusMessage = nil
-        photoStatusIsError = false
-        photoStatusIsWarning = false
-        defer {
-            isRecognizingPhoto = false
-            recognizingPhotoHash = nil
-        }
-
-        do {
-            let parsed = try await WebGearRecognizer.shared.recognizeSOTDPhoto(
-                imageDataURL: dataURL,
-                catalog: inHandCatalogNamesByCategory(),
-                aiConfig: store.aiConfig
-            )
-
-            var bladeSuggestedCount: Int? = nil
-            if let v = parsed.razor { razor = v }
-            if let v = parsed.blade {
-                bladeBase = v
-                let suggested = store.suggestedNextUseCount(forBlade: v)
-                bladeUseCount = suggested
-                bladeSuggestedCount = suggested
-            }
-            if let v = parsed.brush { brush = v }
-            if let v = parsed.soap { soap = v }
-            if let v = parsed.bowl {
-                bowlName = v
-                latheringMode = .bowl
-            }
-            if let v = parsed.preShave { preShave = v }
-            if let v = parsed.afterShave { afterShave = v }
-
-            let count = parsed.recognizedFieldCount
-            if count == 0 {
-                photoStatusIsWarning = true
-                if let note = parsed.uncertainNote, !note.isEmpty {
-                    photoStatusMessage = L10n.t(
-                        "未从照片中识别到明确装备（\(note)）",
-                        "No gear clearly identified (\(note))"
-                    )
-                } else {
-                    photoStatusMessage = L10n.t(
-                        "照片中未识别到明确的湿剃装备，请尝试更清晰的照片或手动填写",
-                        "No shaving gear clearly identified in the photo. Try a clearer image or fill manually."
-                    )
-                }
-            } else {
-                var summaryZH = "已识别并预填 \(count) 项装备"
-                var summaryEN = "Identified & prefilled \(count) \(count == 1 ? "item" : "items")"
-                if let cnt = bladeSuggestedCount {
-                    summaryZH += "（刀片已自动建议第 \(cnt) 次）"
-                    summaryEN += " (blade set to \(L10n.ordinal(cnt)))"
-                }
-                if let note = parsed.uncertainNote, !note.isEmpty {
-                    summaryZH += " · 核对提示：\(note)"
-                    summaryEN += " · Check: \(note)"
-                    photoStatusIsWarning = true
-                }
-                photoStatusMessage = L10n.t(summaryZH, summaryEN)
-            }
-        } catch let clientErr as AIClientError {
-            photoStatusIsError = true
-            if case .visionNotSupported = clientErr {
-                photoStatusMessage = clientErr.localizedDescription
-            } else {
-                photoStatusMessage = L10n.t(
-                    "图片识别失败：\(clientErr.localizedDescription)",
-                    "Image recognition failed: \(clientErr.localizedDescription)"
-                )
-            }
-        } catch {
-            photoStatusIsError = true
-            photoStatusMessage = L10n.t(
-                "图片识别失败：\(error.localizedDescription)",
-                "Image recognition failed: \(error.localizedDescription)"
-            )
         }
     }
 
@@ -1160,7 +915,6 @@ struct EntryEditorSheet: View {
             initialPersistedHashes = Set(orderedPhotos)
             coverHash = existingPhotos.effectiveCover
             initialCoverHash = existingPhotos.effectiveCover
-            aiTargetPhotoHash = existingPhotos.effectiveCover ?? orderedPhotos.first
 
             date = e.parsedDate ?? Date()
             razor = e.primaryRazor

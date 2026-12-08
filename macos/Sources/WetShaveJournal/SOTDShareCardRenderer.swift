@@ -117,6 +117,11 @@ struct SOTDShareGearRow: Identifiable, Equatable, Hashable {
     let slotLabel: String
     let primaryName: String
     let secondarySpecs: String
+    var brand: String = ""
+
+    var caption: String {
+        brand.isEmpty ? slotLabel : "\(slotLabel) · \(L10n.brandDisplay(brand))"
+    }
 }
 
 struct SOTDShareCardPayload: Equatable {
@@ -126,11 +131,14 @@ struct SOTDShareCardPayload: Equatable {
     let resultText: String?
     let resultIsBBS: Bool
     let irritationText: String?
-    let irritationLevel: IrritationLevel?
     let gearRows: [SOTDShareGearRow]
     let prepSummary: String
     let passesSummary: String
     let freeNote: String
+
+    var metaLine: String {
+        [passesSummary, prepSummary].filter { !$0.isEmpty }.joined(separator: "  ·  ")
+    }
 
     @MainActor
     static func make(from entry: JournalEntry, store: JournalStore) -> SOTDShareCardPayload {
@@ -140,29 +148,26 @@ struct SOTDShareCardPayload: Equatable {
 
         func makeRow(category: GearCategory, raw: String, idx: Int, total: Int) -> SOTDShareGearRow {
             let (_, ov) = store.resolveGear(category: category, rawValue: raw)
-            let brandText = L10n.brandDisplay(ov.brand)
-            let model = ov.displayModel
-            let isGenericBrand = ov.brand.isEmpty || ov.brand == "品牌未注明" || ov.brand == "无品牌" || ov.brand == "仿刀"
-            let primaryName = (isGenericBrand || model.lowercased().hasPrefix(brandText.lowercased()))
-                ? model
-                : "\(brandText) \(model)"
+            let rawBrand = ov.brand.trimmingCharacters(in: .whitespacesAndNewlines)
+            let brand = BrandLogoCache.shouldSkipBrand(rawBrand) ? "" : rawBrand
+            var model = ov.displayModel
+            if !brand.isEmpty, let prefix = model.range(of: brand, options: [.anchored, .caseInsensitive]),
+               let next = model[prefix.upperBound...].first, next.isWhitespace {
+                model = model[prefix.upperBound...].trimmingCharacters(in: .whitespacesAndNewlines)
+            }
 
             var extras: [String] = []
             switch category {
             case .razor:
-                extras.append(contentsOf: GearSpecFormatter.specTags(category: .razor, override: ov))
+                if let gap = GearSpecFormatter.shortSpecTag(ov.gapOrSpec) { extras.append(gap) }
+                if let material = ov.material?.trimmingCharacters(in: .whitespacesAndNewlines), !material.isEmpty {
+                    extras.append(L10n.materialDisplay(material))
+                }
             case .blade:
                 let parsed = GearKnowledgeBase.parseBladeUsage(raw)
                 if let u = parsed.useCount {
                     extras.append(isEn ? L10n.ordinal(u) : "第 \(u) 次")
                 }
-            case .brush:
-                if let hb = ov.handleBrand, !hb.isEmpty { extras.append(L10n.handleTag(hb)) }
-                if let ks = ov.knotSize, !ks.isEmpty { extras.append(ks) }
-                extras.append(contentsOf: GearSpecFormatter.specTags(category: .brush, override: ov))
-            case .soap, .afterShave:
-                if ov.isSample == true { extras.append(L10n.t("小样", "Sample")) }
-                extras.append(contentsOf: GearSpecFormatter.specTags(category: category, override: ov))
             default:
                 break
             }
@@ -173,8 +178,9 @@ struct SOTDShareCardPayload: Equatable {
                 id: "\(category.rawValue)-\(idx)",
                 category: category,
                 slotLabel: slotLabel,
-                primaryName: primaryName,
-                secondarySpecs: extras.joined(separator: " · ")
+                primaryName: model.isEmpty ? raw : model,
+                secondarySpecs: extras.joined(separator: " · "),
+                brand: brand
             )
         }
 
@@ -209,10 +215,9 @@ struct SOTDShareCardPayload: Equatable {
             entryID: entry.id,
             date: entry.date,
             intervalText: interval,
-            resultText: proc.result?.fullDescription,
+            resultText: proc.result?.displayName,
             resultIsBBS: proc.result == .bbs,
             irritationText: proc.irritation?.displayName,
-            irritationLevel: proc.irritation,
             gearRows: rows,
             prepSummary: prepParts.joined(separator: " · "),
             passesSummary: passesStr,
@@ -221,506 +226,192 @@ struct SOTDShareCardPayload: Equatable {
     }
 }
 
-// MARK: - 精确字体测量与小红书 3:4 顺序防溢出降级规划器
+// MARK: - 画廊布局与固定画幅适配
 
 enum SOTDSharePhotoPlacement: Equatable {
     case none
     case topBanner(width: CGFloat, height: CGFloat)
-    case sideBySide(photoWidth: CGFloat, photoHeight: CGFloat, gearColumnWidth: CGFloat)
 }
 
-enum SOTDShareDegradationTier: Int, Equatable, Comparable {
-    case none = 0
-    case compactSpacingAndPhoto = 1
-    case omitSecondarySpecs = 2
-    case foldOverflowGear = 3
-
-    static func < (lhs: Self, rhs: Self) -> Bool {
-        lhs.rawValue < rhs.rawValue
-    }
-}
-
-struct SOTDShareCardMetrics: Equatable {
-    var horizontalPadding: CGFloat
-    var verticalPadding: CGFloat
-    var sectionSpacing: CGFloat
-    var gearRowSpacing: CGFloat
-    var sideColumnGap: CGFloat
-    var maxBannerPhotoHeight: CGFloat
-    var maxSidePhotoHeight: CGFloat
-    var sidePhotoWidth: CGFloat
-    var showSecondarySpecs: Bool
-    var labelFontSize: CGFloat
-    var primaryFontSize: CGFloat
-    var secondaryFontSize: CGFloat
-    var metaFontSize: CGFloat
-    var noteFontSize: CGFloat
-
-    static let normal = SOTDShareCardMetrics(
-        horizontalPadding: 28,
-        verticalPadding: 26,
-        sectionSpacing: 15,
-        gearRowSpacing: 8,
-        sideColumnGap: 18,
-        maxBannerPhotoHeight: 268,
-        maxSidePhotoHeight: 330,
-        sidePhotoWidth: 214,
-        showSecondarySpecs: true,
-        labelFontSize: 10.5,
-        primaryFontSize: 13.5,
-        secondaryFontSize: 11,
-        metaFontSize: 11.5,
-        noteFontSize: 11.5
-    )
-
-    static let compactSpacingAndPhoto = SOTDShareCardMetrics(
-        horizontalPadding: 20,
-        verticalPadding: 18,
-        sectionSpacing: 10,
-        gearRowSpacing: 5,
-        sideColumnGap: 14,
-        maxBannerPhotoHeight: 196,
-        maxSidePhotoHeight: 242,
-        sidePhotoWidth: 184,
-        showSecondarySpecs: true,
-        labelFontSize: 10,
-        primaryFontSize: 13,
-        secondaryFontSize: 10.5,
-        metaFontSize: 11,
-        noteFontSize: 11
-    )
-
-    static let omitSecondarySpecs = SOTDShareCardMetrics(
-        horizontalPadding: 20,
-        verticalPadding: 18,
-        sectionSpacing: 9,
-        gearRowSpacing: 4.5,
-        sideColumnGap: 14,
-        maxBannerPhotoHeight: 176,
-        maxSidePhotoHeight: 218,
-        sidePhotoWidth: 176,
-        showSecondarySpecs: false,
-        labelFontSize: 10,
-        primaryFontSize: 13,
-        secondaryFontSize: 10.5,
-        metaFontSize: 11,
-        noteFontSize: 11
-    )
+enum SOTDShareDegradationTier: Equatable {
+    case none
+    case compactNames
+    case shortenNote
+    case foldOverflowGear
 }
 
 struct SOTDShareLayoutPlan: Equatable {
     static let xiaohongshuCanvasSize = CGSize(width: 540, height: 720)
 
     let canvasSize: CGSize
-    let metrics: SOTDShareCardMetrics
     let photoPlacement: SOTDSharePhotoPlacement
     let visibleGearRows: [SOTDShareGearRow]
     let foldedGearCount: Int
     let displayedNote: String?
     let noteWasTruncated: Bool
     let degradationTier: SOTDShareDegradationTier
+    let nameLineLimit: Int?
     let measuredContentHeight: CGFloat
 }
 
-enum SOTDShareCardLayoutPlanner {
-    static func measureTextHeight(
-        _ text: String,
-        fontSize: CGFloat,
-        weight: NSFont.Weight,
-        maxWidth: CGFloat,
-        lineSpacing: CGFloat = 2
-    ) -> CGFloat {
-        guard !text.isEmpty, maxWidth > 1 else { return 0 }
-        let font = NSFont.systemFont(ofSize: fontSize, weight: weight)
-        let style = NSMutableParagraphStyle()
-        style.lineBreakMode = .byWordWrapping
-        style.lineSpacing = lineSpacing
-        let attr = NSAttributedString(
-            string: text,
-            attributes: [.font: font, .paragraphStyle: style]
-        )
-        let rect = attr.boundingRect(
-            with: CGSize(width: maxWidth, height: .greatestFiniteMagnitude),
-            options: [.usesLineFragmentOrigin, .usesFontLeading]
-        )
-        return ceil(rect.height) + 2
-    }
+enum SOTDShareGalleryLayout {
+    static let horizontalInset: CGFloat = 24
+    static let topInset: CGFloat = 15
+    static let bottomInset: CGFloat = 15
+    static let headerHeight: CGFloat = 34
+    static let sectionGap: CGFloat = 8
+    static let columnGap: CGFloat = 24
+    static let rowGap: CGFloat = 8
+    static let logoWidth: CGFloat = 50
+    static let logoHeight: CGFloat = 40
+    static let logoGap: CGFloat = 10
+    static let gearTextGap: CGFloat = 1
+    static let captionSize: CGFloat = 11
+    static let nameSize: CGFloat = 18
+    static let specSize: CGFloat = 11.5
+    static let footerSize: CGFloat = 11.5
+    static let wordmarkWidth: CGFloat = 140
+    static let footerGap: CGFloat = 12
+    static let noteInset: CGFloat = 8
+    static let overflowHeight: CGFloat = 17
+    static let emptyGearHeight: CGFloat = 24
+    static let fixedPhotoHeight: CGFloat = 400
 
-    static func measureGearRowHeight(
-        _ row: SOTDShareGearRow,
-        columnWidth: CGFloat,
-        metrics: SOTDShareCardMetrics
-    ) -> CGFloat {
-        let labelH = measureTextHeight(row.slotLabel, fontSize: metrics.labelFontSize, weight: .semibold, maxWidth: columnWidth, lineSpacing: 0)
-        let primaryH = measureTextHeight(row.primaryName, fontSize: metrics.primaryFontSize, weight: .semibold, maxWidth: columnWidth, lineSpacing: 1.5)
-        var total = labelH + 1.5 + primaryH
-        if metrics.showSecondarySpecs, !row.secondarySpecs.isEmpty {
-            let specH = measureTextHeight(row.secondarySpecs, fontSize: metrics.secondaryFontSize, weight: .regular, maxWidth: columnWidth, lineSpacing: 1)
-            total += 1.5 + specH
-        }
-        return total + 6 // 底部轻量分隔留白
+    static func columnWidth(for canvasWidth: CGFloat) -> CGFloat {
+        (canvasWidth - horizontalInset * 2 - columnGap) / 2
     }
+}
+
+enum SOTDShareCardLayoutPlanner {
+    private typealias Layout = SOTDShareGalleryLayout
 
     static func plan(
         payload: SOTDShareCardPayload,
         photoPixelSize: CGSize?,
         options: SOTDShareCardOptions
     ) -> SOTDShareLayoutPlan {
-        let effectivePhotoSize: CGSize? = options.forceTextOnly ? nil : photoPixelSize
-        let rawNote: String? = (options.includeFreeNote && !payload.freeNote.isEmpty) ? payload.freeNote : nil
-
-        if options.aspect == .autoFit {
-            let canvasWidth: CGFloat = {
-                guard let size = effectivePhotoSize, size.width > 0, size.height > 0 else { return 560 }
-                let ratio = size.width / size.height
-                return ratio > 1.15 ? 600 : 660
-            }()
-            var metrics = SOTDShareCardMetrics.normal
-            if canvasWidth >= 650 {
-                metrics.sidePhotoWidth = 256
-                metrics.maxSidePhotoHeight = 390
-            } else if canvasWidth >= 600 {
-                metrics.maxBannerPhotoHeight = 360
-            }
-            let evaluated = evaluateCandidate(
-                canvasWidth: canvasWidth,
-                payload: payload,
-                photoPixelSize: effectivePhotoSize,
-                noteText: rawNote,
-                options: options,
-                metrics: metrics,
-                gearRows: payload.gearRows,
-                foldedCount: 0,
-                tier: .none,
-                noteWasTruncated: false
-            )
-            let finalHeight = max(360, ceil(evaluated.measuredContentHeight))
-            return SOTDShareLayoutPlan(
-                canvasSize: CGSize(width: canvasWidth, height: finalHeight),
-                metrics: metrics,
-                photoPlacement: evaluated.photoPlacement,
-                visibleGearRows: payload.gearRows,
-                foldedGearCount: 0,
-                displayedNote: rawNote,
-                noteWasTruncated: false,
-                degradationTier: .none,
-                measuredContentHeight: evaluated.measuredContentHeight
-            )
-        }
-
-        // 小红书 3:4 竖版固定画幅 540 × 720 pt：严格按序降级测量
+        let fixed = options.aspect == .xiaohongshu3x4
         let fixedSize = SOTDShareLayoutPlan.xiaohongshuCanvasSize
-        let maxH = fixedSize.height
+        let photoSize = options.forceTextOnly ? nil : photoPixelSize
+        let ratio = photoSize.flatMap { size in
+            size.width > 0 && size.height > 0 ? size.height / size.width : nil
+        }
+        let width: CGFloat = fixed ? fixedSize.width : (ratio == nil ? 560 : 600)
+        let photoHeight = ratio.map { fixed ? Layout.fixedPhotoHeight : ceil(width * min(1.4, max(0.45, $0))) } ?? 0
+        let placement: SOTDSharePhotoPlacement = photoHeight > 0 ? .topBanner(width: width, height: photoHeight) : .none
+        let requestedNote = options.includeFreeNote && !payload.freeNote.isEmpty ? payload.freeNote : nil
 
-        // Tier 0: 正常排版
-        let tier0 = evaluateCandidate(
-            canvasWidth: fixedSize.width,
-            payload: payload,
-            photoPixelSize: effectivePhotoSize,
-            noteText: rawNote,
-            options: options,
-            metrics: .normal,
-            gearRows: payload.gearRows,
-            foldedCount: 0,
-            tier: .none,
-            noteWasTruncated: false
-        )
-        if tier0.measuredContentHeight <= maxH {
+        func candidate(
+            count: Int = payload.gearRows.count,
+            note: String?,
+            nameLineLimit: Int?,
+            tier: SOTDShareDegradationTier
+        ) -> SOTDShareLayoutPlan {
+            let rows = Array(payload.gearRows.prefix(count))
+            let folded = payload.gearRows.count - rows.count
+            let contentHeight = photoHeight + measureContent(
+                canvasWidth: width, metaLine: payload.metaLine, rows: rows,
+                hasFoldedRows: folded > 0, note: note, nameLineLimit: nameLineLimit
+            )
             return SOTDShareLayoutPlan(
-                canvasSize: fixedSize,
-                metrics: .normal,
-                photoPlacement: tier0.photoPlacement,
-                visibleGearRows: payload.gearRows,
-                foldedGearCount: 0,
-                displayedNote: rawNote,
-                noteWasTruncated: false,
-                degradationTier: .none,
-                measuredContentHeight: tier0.measuredContentHeight
+                canvasSize: fixed ? fixedSize : CGSize(width: width, height: max(280, ceil(contentHeight))),
+                photoPlacement: placement,
+                visibleGearRows: rows,
+                foldedGearCount: folded,
+                displayedNote: note,
+                noteWasTruncated: note != requestedNote,
+                degradationTier: tier,
+                nameLineLimit: nameLineLimit,
+                measuredContentHeight: contentHeight
             )
         }
 
-        // Tier 1: 先缩减留白与照片最大高度
-        let tier1 = evaluateCandidate(
-            canvasWidth: fixedSize.width,
-            payload: payload,
-            photoPixelSize: effectivePhotoSize,
-            noteText: rawNote,
-            options: options,
-            metrics: .compactSpacingAndPhoto,
-            gearRows: payload.gearRows,
-            foldedCount: 0,
-            tier: .compactSpacingAndPhoto,
-            noteWasTruncated: false
-        )
-        if tier1.measuredContentHeight <= maxH {
-            return SOTDShareLayoutPlan(
-                canvasSize: fixedSize,
-                metrics: .compactSpacingAndPhoto,
-                photoPlacement: tier1.photoPlacement,
-                visibleGearRows: payload.gearRows,
-                foldedGearCount: 0,
-                displayedNote: rawNote,
-                noteWasTruncated: false,
-                degradationTier: .compactSpacingAndPhoto,
-                measuredContentHeight: tier1.measuredContentHeight
-            )
+        let normal = candidate(note: requestedNote, nameLineLimit: fixed ? 2 : nil, tier: .none)
+        guard fixed, normal.measuredContentHeight > fixedSize.height else { return normal }
+
+        let compact = candidate(note: requestedNote, nameLineLimit: 1, tier: .compactNames)
+        if compact.measuredContentHeight <= fixedSize.height { return compact }
+
+        let compactNote = requestedNote.map { note in
+            let oneLine = note.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+            return oneLine.count > 54 ? String(oneLine.prefix(53)) + "…" : oneLine
+        }
+        if compactNote != requestedNote {
+            let shortened = candidate(note: compactNote, nameLineLimit: 1, tier: .shortenNote)
+            if shortened.measuredContentHeight <= fixedSize.height { return shortened }
         }
 
-        // Tier 2: 再省略次要规格
-        let tier2 = evaluateCandidate(
-            canvasWidth: fixedSize.width,
-            payload: payload,
-            photoPixelSize: effectivePhotoSize,
-            noteText: rawNote,
-            options: options,
-            metrics: .omitSecondarySpecs,
-            gearRows: payload.gearRows,
-            foldedCount: 0,
-            tier: .omitSecondarySpecs,
-            noteWasTruncated: false
-        )
-        if tier2.measuredContentHeight <= maxH {
-            return SOTDShareLayoutPlan(
-                canvasSize: fixedSize,
-                metrics: .omitSecondarySpecs,
-                photoPlacement: tier2.photoPlacement,
-                visibleGearRows: payload.gearRows,
-                foldedGearCount: 0,
-                displayedNote: rawNote,
-                noteWasTruncated: false,
-                degradationTier: .omitSecondarySpecs,
-                measuredContentHeight: tier2.measuredContentHeight
-            )
+        if compactNote != nil {
+            let noNote = candidate(note: nil, nameLineLimit: 1, tier: .shortenNote)
+            if noNote.measuredContentHeight <= fixedSize.height { return noNote }
         }
 
-        // Tier 3: 仍放不下 -> 控制备注长度并在底部明确折叠超出装备数量
-        let m = SOTDShareCardMetrics.omitSecondarySpecs
-        var noteToUse = rawNote
-        var truncatedNote = false
-        if let n = rawNote, n.count > 90 {
-            noteToUse = String(n.prefix(88)) + "…"
-            truncatedNote = true
+        for count in (0..<payload.gearRows.count).reversed() {
+            let folded = candidate(count: count, note: nil, nameLineLimit: 1, tier: .foldOverflowGear)
+            if folded.measuredContentHeight <= fixedSize.height { return folded }
         }
-
-        // 先尝试保留全部装备 + 截断后的备注
-        if truncatedNote {
-            let withTrimmedNote = evaluateCandidate(
-                canvasWidth: fixedSize.width,
-                payload: payload,
-                photoPixelSize: effectivePhotoSize,
-                noteText: noteToUse,
-                options: options,
-                metrics: m,
-                gearRows: payload.gearRows,
-                foldedCount: 0,
-                tier: .omitSecondarySpecs,
-                noteWasTruncated: true
-            )
-            if withTrimmedNote.measuredContentHeight <= maxH {
-                return SOTDShareLayoutPlan(
-                    canvasSize: fixedSize,
-                    metrics: m,
-                    photoPlacement: withTrimmedNote.photoPlacement,
-                    visibleGearRows: payload.gearRows,
-                    foldedGearCount: 0,
-                    displayedNote: noteToUse,
-                    noteWasTruncated: true,
-                    degradationTier: .omitSecondarySpecs,
-                    measuredContentHeight: withTrimmedNote.measuredContentHeight
-                )
-            }
-        }
-
-        // 逐行装入装备，确保总高度严格 <= 720 且底部留出明确的折叠数量提示条
-        var bestVisible: [SOTDShareGearRow] = []
-        var bestEval = evaluateCandidate(
-            canvasWidth: fixedSize.width,
-            payload: payload,
-            photoPixelSize: effectivePhotoSize,
-            noteText: noteToUse,
-            options: options,
-            metrics: m,
-            gearRows: [],
-            foldedCount: payload.gearRows.count,
-            tier: .foldOverflowGear,
-            noteWasTruncated: truncatedNote
-        )
-
-        for count in 1...max(1, payload.gearRows.count) {
-            let subset = Array(payload.gearRows.prefix(count))
-            let folded = payload.gearRows.count - subset.count
-            let candidate = evaluateCandidate(
-                canvasWidth: fixedSize.width,
-                payload: payload,
-                photoPixelSize: effectivePhotoSize,
-                noteText: noteToUse,
-                options: options,
-                metrics: m,
-                gearRows: subset,
-                foldedCount: folded,
-                tier: .foldOverflowGear,
-                noteWasTruncated: truncatedNote
-            )
-            if candidate.measuredContentHeight <= maxH {
-                bestVisible = subset
-                bestEval = candidate
-            } else {
-                break
-            }
-        }
-
-        // 若单条极长备注导致 1 件装备都放不下，进一步精简备注以确保至少展示核心装备
-        if bestVisible.isEmpty && !payload.gearRows.isEmpty && noteToUse != nil {
-            noteToUse = rawNote.map { String($0.prefix(40)) + "…" }
-            truncatedNote = true
-            for count in 1...payload.gearRows.count {
-                let subset = Array(payload.gearRows.prefix(count))
-                let folded = payload.gearRows.count - subset.count
-                let candidate = evaluateCandidate(
-                    canvasWidth: fixedSize.width,
-                    payload: payload,
-                    photoPixelSize: effectivePhotoSize,
-                    noteText: noteToUse,
-                    options: options,
-                    metrics: m,
-                    gearRows: subset,
-                    foldedCount: folded,
-                    tier: .foldOverflowGear,
-                    noteWasTruncated: true
-                )
-                if candidate.measuredContentHeight <= maxH {
-                    bestVisible = subset
-                    bestEval = candidate
-                } else {
-                    break
-                }
-            }
-        }
-
-        let finalFolded = max(0, payload.gearRows.count - bestVisible.count)
-        return SOTDShareLayoutPlan(
-            canvasSize: fixedSize,
-            metrics: m,
-            photoPlacement: bestEval.photoPlacement,
-            visibleGearRows: bestVisible,
-            foldedGearCount: finalFolded,
-            displayedNote: noteToUse,
-            noteWasTruncated: truncatedNote,
-            degradationTier: finalFolded > 0 ? .foldOverflowGear : .omitSecondarySpecs,
-            measuredContentHeight: bestEval.measuredContentHeight
-        )
+        return candidate(count: 0, note: nil, nameLineLimit: 1, tier: .foldOverflowGear)
     }
 
-    private struct CandidateMeasurement {
-        let photoPlacement: SOTDSharePhotoPlacement
-        let measuredContentHeight: CGFloat
-    }
-
-    private static func evaluateCandidate(
+    private static func measureContent(
         canvasWidth: CGFloat,
-        payload: SOTDShareCardPayload,
-        photoPixelSize: CGSize?,
-        noteText: String?,
-        options: SOTDShareCardOptions,
-        metrics: SOTDShareCardMetrics,
-        gearRows: [SOTDShareGearRow],
-        foldedCount: Int,
-        tier: SOTDShareDegradationTier,
-        noteWasTruncated: Bool
-    ) -> CandidateMeasurement {
-        let contentWidth = max(200, canvasWidth - metrics.horizontalPadding * 2)
+        metaLine: String,
+        rows: [SOTDShareGearRow],
+        hasFoldedRows: Bool,
+        note: String?,
+        nameLineLimit: Int?
+    ) -> CGFloat {
+        let columnWidth = Layout.columnWidth(for: canvasWidth)
+        let textWidth = columnWidth - Layout.logoWidth - Layout.logoGap
 
-        // 1. 顶部杂志报头（Kicker + 日期 + 间隔/结果胶囊）
-        var headerHeight: CGFloat = 14 + 4 + 28 // Kicker + spacing + Date
-        let hasBadgeRow = (options.includeShaveInterval && payload.intervalText != nil)
-            || payload.resultText != nil
-            || payload.irritationText != nil
-        if hasBadgeRow {
-            headerHeight += 8 + 24
-        }
-        headerHeight += 10 // 分隔细线
-
-        // 2. 照片构图：横图通栏，竖图与方图在宽度允许时与装备栏并排，等比完整显示不裁切
-        let placement: SOTDSharePhotoPlacement
-        if let size = photoPixelSize, size.width > 0, size.height > 0 {
-            let ratio = size.width / size.height
-            if ratio > 1.15 || contentWidth < 450 {
-                // 横图通栏
-                let naturalH = contentWidth / ratio
-                let fittedH = min(metrics.maxBannerPhotoHeight, naturalH)
-                let fittedW = min(contentWidth, fittedH * ratio)
-                placement = .topBanner(width: floor(fittedW), height: floor(fittedH))
-            } else {
-                // 竖图 / 方图并排
-                let maxW = min(metrics.sidePhotoWidth, contentWidth * 0.44)
-                let naturalH = maxW / ratio
-                let fittedH = min(metrics.maxSidePhotoHeight, naturalH)
-                let fittedW = min(maxW, fittedH * ratio)
-                let gearColW = max(180, contentWidth - fittedW - metrics.sideColumnGap)
-                placement = .sideBySide(photoWidth: floor(fittedW), photoHeight: floor(fittedH), gearColumnWidth: floor(gearColW))
-            }
-        } else {
-            placement = .none
+        let gridHeight = stride(from: 0, to: rows.count, by: 2).reduce(CGFloat.zero) { height, start in
+            let band = rows[start..<min(start + 2, rows.count)]
+            let tallest = band.map { row in
+                let nameHeight = measureText(row.primaryName, size: Layout.nameSize, weight: .semibold,
+                                             width: textWidth, lineLimit: nameLineLimit)
+                let caption = lineHeight(size: Layout.captionSize, weight: .semibold)
+                let specs = row.secondarySpecs.isEmpty ? 0 : Layout.gearTextGap + measureText(
+                    row.secondarySpecs, size: Layout.specSize, weight: .regular,
+                    width: textWidth, lineLimit: nameLineLimit == nil ? nil : 1
+                )
+                return max(Layout.logoHeight, caption + Layout.gearTextGap + nameHeight + specs)
+            }.max() ?? 0
+            return height + tallest + (start > 0 ? Layout.rowGap : 0)
         }
 
-        // 3. 测量主内容区（照片 + 装备列表）
-        let gearColumnWidth: CGFloat
-        switch placement {
-        case .sideBySide(_, _, let colW): gearColumnWidth = colW
-        case .topBanner, .none: gearColumnWidth = contentWidth
-        }
+        let contentWidth = canvasWidth - Layout.horizontalInset * 2
+        let metaHeight = measureText(metaLine, size: Layout.footerSize, weight: .medium,
+                                     width: contentWidth - Layout.wordmarkWidth - Layout.footerGap,
+                                     lineLimit: nameLineLimit == nil ? nil : 2)
+        let footerHeight = max(metaHeight, lineHeight(size: 10, weight: .semibold))
+        let noteHeight = note.map {
+            Layout.sectionGap + Layout.noteInset * 2
+                + measureText($0, size: Layout.footerSize, weight: .regular, width: contentWidth - Layout.noteInset * 2)
+        } ?? 0
 
-        var gearListHeight: CGFloat = 16 // "SETUP / 本日装备" 小标题
-        if gearRows.isEmpty {
-            gearListHeight += 20
-        } else {
-            for (idx, row) in gearRows.enumerated() {
-                gearListHeight += measureGearRowHeight(row, columnWidth: gearColumnWidth, metrics: metrics)
-                if idx + 1 < gearRows.count {
-                    gearListHeight += metrics.gearRowSpacing
-                }
-            }
-        }
-        if foldedCount > 0 {
-            gearListHeight += 8 + 26 // 折叠数量明示胶囊
-        }
+        return Layout.topInset + Layout.headerHeight + Layout.sectionGap + 1 + Layout.sectionGap
+            + (rows.isEmpty && !hasFoldedRows ? Layout.emptyGearHeight : gridHeight)
+            + (hasFoldedRows ? Layout.overflowHeight : 0) + noteHeight
+            + Layout.sectionGap + 1 + Layout.sectionGap + footerHeight + Layout.bottomInset
+    }
 
-        let mainBodyHeight: CGFloat
-        switch placement {
-        case .none:
-            mainBodyHeight = gearListHeight
-        case .topBanner(_, let photoH):
-            mainBodyHeight = photoH + metrics.sectionSpacing + gearListHeight
-        case .sideBySide(_, let photoH, _):
-            mainBodyHeight = max(photoH, gearListHeight)
-        }
+    private static func lineHeight(size: CGFloat, weight: NSFont.Weight) -> CGFloat {
+        let font = NSFont.systemFont(ofSize: size, weight: weight)
+        return ceil(font.ascender - font.descender + font.leading) + 1
+    }
 
-        // 4. 流程与过程摘要
-        var metaHeight: CGFloat = 0
-        let metaLine = [payload.passesSummary, payload.prepSummary].filter { !$0.isEmpty }.joined(separator: "  ·  ")
-        if !metaLine.isEmpty {
-            metaHeight = metrics.sectionSpacing + 10 + measureTextHeight(metaLine, fontSize: metrics.metaFontSize, weight: .medium, maxWidth: contentWidth, lineSpacing: 2)
-        }
-
-        // 5. 可选个人自由备注
-        var noteHeight: CGFloat = 0
-        if let noteText, !noteText.isEmpty {
-            let textH = measureTextHeight(noteText, fontSize: metrics.noteFontSize, weight: .regular, maxWidth: contentWidth - 22, lineSpacing: 2.5)
-            noteHeight = metrics.sectionSpacing + textH + 18
-        }
-
-        // 6. 杂志底栏页脚
-        let footerHeight: CGFloat = metrics.sectionSpacing + 18
-
-        let totalHeight = metrics.verticalPadding * 2
-            + headerHeight
-            + metrics.sectionSpacing
-            + mainBodyHeight
-            + metaHeight
-            + noteHeight
-            + footerHeight
-
-        return CandidateMeasurement(photoPlacement: placement, measuredContentHeight: totalHeight)
+    private static func measureText(
+        _ text: String, size: CGFloat, weight: NSFont.Weight, width: CGFloat, lineLimit: Int? = nil
+    ) -> CGFloat {
+        guard !text.isEmpty else { return 0 }
+        let font = NSFont.systemFont(ofSize: size, weight: weight)
+        let rect = (text as NSString).boundingRect(
+            with: CGSize(width: width, height: .greatestFiniteMagnitude),
+            options: [.usesLineFragmentOrigin, .usesFontLeading],
+            attributes: [.font: font]
+        )
+        let measured = max(lineHeight(size: size, weight: weight), ceil(rect.height) + 2)
+        return lineLimit.map { min(measured, lineHeight(size: size, weight: weight) * CGFloat($0)) } ?? measured
     }
 }
 
@@ -736,6 +427,8 @@ struct SOTDShareRenderedCard {
 }
 
 struct SOTDShareCardView: View {
+    private typealias Layout = SOTDShareGalleryLayout
+
     let payload: SOTDShareCardPayload
     let photoImage: CGImage?
     let options: SOTDShareCardOptions
@@ -749,261 +442,206 @@ struct SOTDShareCardView: View {
             : Color(red: 0.980, green: 0.974, blue: 0.960)
     }
 
-    private var frameBackground: Color {
-        isDark
-            ? Color(red: 0.135, green: 0.140, blue: 0.154)
-            : Color.white
-    }
-
     private var primaryInk: Color {
         isDark ? Color(red: 0.945, green: 0.942, blue: 0.925) : Color(red: 0.115, green: 0.120, blue: 0.135)
     }
 
     private var secondaryInk: Color {
-        isDark ? Color.white.opacity(0.66) : Color.black.opacity(0.56)
-    }
-
-    private var tertiaryInk: Color {
-        isDark ? Color.white.opacity(0.42) : Color.black.opacity(0.38)
+        isDark ? Color.white.opacity(0.66) : Color.black.opacity(0.60)
     }
 
     private var hairlineColor: Color {
-        isDark ? Color.white.opacity(0.12) : Color.black.opacity(0.10)
+        isDark ? Color.white.opacity(0.15) : Color.black.opacity(0.12)
     }
 
     private var subtleFill: Color {
-        isDark ? Color.white.opacity(0.065) : Color.black.opacity(0.042)
-    }
-
-    private var formattedEditorialDate: String {
-        payload.date.replacingOccurrences(of: "-", with: ".")
-    }
-
-    private var metaLine: String {
-        [payload.passesSummary, payload.prepSummary].filter { !$0.isEmpty }.joined(separator: "  ·  ")
+        isDark ? Color.white.opacity(0.065) : Color.black.opacity(0.045)
     }
 
     var body: some View {
-        let m = plan.metrics
-        VStack(alignment: .leading, spacing: 0) {
-            // 1. 杂志报头
-            VStack(alignment: .leading, spacing: 4) {
-                HStack(alignment: .firstTextBaseline) {
-                    Text("SHAVE OF THE DAY")
-                        .font(.system(size: 10, weight: .bold))
-                        .tracking(2.0)
-                        .foregroundStyle(ShaveTheme.accent)
-                    Spacer()
-                    Text("WETSHAVE JOURNAL")
-                        .font(.system(size: 9.5, weight: .semibold))
-                        .tracking(1.4)
-                        .foregroundStyle(tertiaryInk)
-                }
-
-                HStack(alignment: .firstTextBaseline, spacing: 10) {
-                    Text(formattedEditorialDate)
-                        .font(.system(size: 24, weight: .bold, design: .serif))
-                        .foregroundStyle(primaryInk)
-
-                    Spacer()
-
-                    if options.includeShaveInterval, let interval = payload.intervalText {
-                        Text(interval)
-                            .font(.system(size: 11, weight: .medium))
-                            .foregroundStyle(secondaryInk)
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 3)
-                            .background(Capsule().fill(subtleFill))
-                    }
-                }
-
-                if payload.resultText != nil || payload.irritationText != nil {
-                    HStack(spacing: 6) {
-                        if let res = payload.resultText {
-                            Text(res)
-                                .font(.system(size: 11, weight: .semibold))
-                                .padding(.horizontal, 8)
-                                .padding(.vertical, 3)
-                                .background(Capsule().fill(payload.resultIsBBS ? ShaveTheme.forest : ShaveTheme.forest.opacity(0.16)))
-                                .foregroundStyle(payload.resultIsBBS ? Color.white : ShaveTheme.forest)
-                        }
-                        if let irr = payload.irritationText {
-                            let c = ShaveTheme.irritationColor(payload.irritationLevel)
-                            Text(irr)
-                                .font(.system(size: 11, weight: .medium))
-                                .padding(.horizontal, 8)
-                                .padding(.vertical, 3)
-                                .background(Capsule().fill(c.opacity(0.16)))
-                                .foregroundStyle(c)
-                        }
-                    }
-                    .padding(.top, 4)
-                }
+        VStack(spacing: 0) {
+            if let photoImage, case .topBanner(let width, let height) = plan.photoPlacement {
+                photoBanner(image: photoImage, width: width, height: height)
             }
 
-            Rectangle()
-                .fill(hairlineColor)
-                .frame(height: 1)
-                .padding(.top, 10)
+            VStack(alignment: .leading, spacing: 0) {
+                dateAndResult
+                rule.padding(.vertical, Layout.sectionGap)
+                gearGrid
 
-            // 2. 主体构图区（通栏横图 / 并排竖方图 / 纯文字排版）
-            Group {
-                switch plan.photoPlacement {
-                case .none:
-                    gearColumnView(width: plan.canvasSize.width - m.horizontalPadding * 2)
-
-                case .topBanner(let w, let h):
-                    VStack(alignment: .leading, spacing: m.sectionSpacing) {
-                        if let photoImage {
-                            photoFrame(image: photoImage, width: w, height: h)
-                                .frame(maxWidth: .infinity, alignment: .center)
-                        }
-                        gearColumnView(width: plan.canvasSize.width - m.horizontalPadding * 2)
-                    }
-
-                case .sideBySide(let pw, let ph, let gearW):
-                    HStack(alignment: .top, spacing: m.sideColumnGap) {
-                        if let photoImage {
-                            photoFrame(image: photoImage, width: pw, height: ph)
-                        }
-                        gearColumnView(width: gearW)
-                    }
-                }
-            }
-            .padding(.top, m.sectionSpacing)
-
-            // 3. 剃须过程与流程摘要
-            if !metaLine.isEmpty {
-                Rectangle()
-                    .fill(hairlineColor)
-                    .frame(height: 0.75)
-                    .padding(.top, m.sectionSpacing)
-
-                Text(metaLine)
-                    .font(.system(size: m.metaFontSize, weight: .medium))
-                    .foregroundStyle(secondaryInk)
-                    .lineSpacing(2)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .padding(.top, 8)
-            }
-
-            // 4. 可选个人自由备注（默认隐藏）
-            if let note = plan.displayedNote, !note.isEmpty {
-                HStack(alignment: .top, spacing: 9) {
-                    Capsule()
-                        .fill(ShaveTheme.accent.opacity(0.65))
-                        .frame(width: 2.5)
+                if let note = plan.displayedNote, !note.isEmpty {
                     Text(note)
-                        .font(.system(size: m.noteFontSize))
-                        .foregroundStyle(primaryInk.opacity(0.86))
-                        .lineSpacing(2.5)
+                        .font(.system(size: Layout.footerSize))
+                        .foregroundStyle(secondaryInk)
                         .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(Layout.noteInset)
+                        .background(subtleFill, in: RoundedRectangle(cornerRadius: 5))
+                        .padding(.top, Layout.sectionGap)
                 }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 8)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(subtleFill))
-                .padding(.top, m.sectionSpacing)
+
+                Spacer(minLength: 0)
+                rule.padding(.vertical, Layout.sectionGap)
+                footer
             }
+            .padding(.horizontal, Layout.horizontalInset)
+            .padding(.top, Layout.topInset)
+            .padding(.bottom, Layout.bottomInset)
+        }
+        .frame(width: plan.canvasSize.width, height: plan.canvasSize.height, alignment: .top)
+        .background(paperBackground)
+    }
+
+    private var dateAndResult: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 12) {
+            Text(payload.date.replacingOccurrences(of: "-", with: "."))
+                .font(.system(size: 26, weight: .semibold, design: .serif))
+                .monospacedDigit()
+                .foregroundStyle(primaryInk)
+                .lineLimit(1)
+                .layoutPriority(1)
 
             Spacer(minLength: 0)
 
-            // 5. 杂志页脚
-            HStack {
-                Text(L10n.t("湿剃日记 · 慢享每日剃须仪式", "WetShave Journal · Daily Shave Ritual"))
-                    .font(.system(size: 10, weight: .medium))
-                    .foregroundStyle(tertiaryInk)
-                Spacer()
-                Text(payload.date)
-                    .font(.system(size: 10, design: .monospaced))
-                    .foregroundStyle(tertiaryInk)
+            HStack(spacing: 6) {
+                if let result = payload.resultText {
+                    Text(result)
+                        .fontWeight(.semibold)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3)
+                        .background(payload.resultIsBBS ? ShaveTheme.forest : subtleFill, in: Capsule())
+                        .foregroundStyle(payload.resultIsBBS ? Color.white : primaryInk)
+                }
+                let details = [payload.irritationText, options.includeShaveInterval ? payload.intervalText : nil]
+                    .compactMap { $0 }
+                if !details.isEmpty {
+                    Text(details.joined(separator: " · "))
+                        .foregroundStyle(secondaryInk)
+                }
             }
-            .padding(.top, m.sectionSpacing)
+            .font(.system(size: 12, weight: .medium))
+            .lineLimit(1)
         }
-        .padding(.horizontal, m.horizontalPadding)
-        .padding(.vertical, m.verticalPadding)
-        .frame(width: plan.canvasSize.width, height: plan.canvasSize.height, alignment: .topLeading)
-        .background(paperBackground)
-        .overlay(
-            Rectangle()
-                .stroke(hairlineColor, lineWidth: 1)
-        )
+        .frame(height: Layout.headerHeight)
     }
 
-    private func photoFrame(image: CGImage, width: CGFloat, height: CGFloat) -> some View {
-        Image(decorative: image, scale: 1.0)
+    private var rule: some View {
+        Rectangle().fill(hairlineColor).frame(height: 1)
+    }
+
+    private func photoBanner(image: CGImage, width: CGFloat, height: CGFloat) -> some View {
+        let photo = Image(decorative: image, scale: 1)
             .resizable()
             .interpolation(.high)
-            .aspectRatio(contentMode: .fit)
-            .frame(width: width, height: height)
-            .background(frameBackground)
-            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .stroke(hairlineColor, lineWidth: 1)
-            )
-            .shadow(color: Color.black.opacity(isDark ? 0.35 : 0.08), radius: 8, y: 3)
+        let photoAspect = CGFloat(image.width) / CGFloat(image.height)
+        let bannerAspect = width / height
+        return ZStack {
+            if abs(photoAspect / bannerAspect - 1) > 0.01 {
+                photo
+                    .scaledToFill()
+                    .frame(width: width, height: height)
+                    .blur(radius: 24)
+                    .overlay(Color.black.opacity(0.28))
+            }
+            photo
+                .scaledToFit()
+                .frame(width: width, height: height)
+        }
+        .frame(width: width, height: height)
+        .clipped()
     }
 
-    private func gearColumnView(width: CGFloat) -> some View {
-        let m = plan.metrics
-        return VStack(alignment: .leading, spacing: m.gearRowSpacing) {
-            Text(L10n.t("本日装备 · SETUP", "SETUP"))
-                .font(.system(size: 10, weight: .bold))
-                .tracking(1.3)
-                .foregroundStyle(tertiaryInk)
-                .padding(.bottom, 2)
+    private var gearGrid: some View {
+        let rows = plan.visibleGearRows
+        let columnWidth = Layout.columnWidth(for: plan.canvasSize.width)
+        let bandCount = (rows.count + 1) / 2
+        let freeHeight = max(0, plan.canvasSize.height - plan.measuredContentHeight)
+        let bandInset = plan.nameLineLimit != nil && bandCount > 1
+            ? min(10, freeHeight / CGFloat(bandCount * 2))
+            : 0
 
-            if plan.visibleGearRows.isEmpty {
+        return VStack(alignment: .leading, spacing: 0) {
+            if rows.isEmpty && plan.foldedGearCount == 0 {
                 Text(L10n.t("未记录装备", "No gear recorded"))
-                    .font(.system(size: m.primaryFontSize))
+                    .font(.system(size: Layout.nameSize))
                     .foregroundStyle(secondaryInk)
-            } else {
-                ForEach(Array(plan.visibleGearRows.enumerated()), id: \.element.id) { idx, row in
-                    VStack(alignment: .leading, spacing: 1.5) {
-                        Text(row.slotLabel)
-                            .font(.system(size: m.labelFontSize, weight: .semibold))
-                            .foregroundStyle(tertiaryInk)
-                        Text(row.primaryName)
-                            .font(.system(size: m.primaryFontSize, weight: .semibold))
-                            .foregroundStyle(primaryInk)
-                            .lineSpacing(1.5)
-                            .fixedSize(horizontal: false, vertical: true)
-                        if m.showSecondarySpecs, !row.secondarySpecs.isEmpty {
-                            Text(row.secondarySpecs)
-                                .font(.system(size: m.secondaryFontSize))
-                                .foregroundStyle(secondaryInk)
-                                .lineSpacing(1)
-                                .fixedSize(horizontal: false, vertical: true)
+                    .frame(height: Layout.emptyGearHeight)
+            }
+
+            VStack(alignment: .leading, spacing: Layout.rowGap) {
+                ForEach(Array(stride(from: 0, to: rows.count, by: 2)), id: \.self) { start in
+                    HStack(alignment: .top, spacing: Layout.columnGap) {
+                        ForEach(rows[start..<min(start + 2, rows.count)]) { row in
+                            gearCell(row, width: columnWidth)
                         }
                     }
-                    .frame(width: width, alignment: .leading)
-                    .padding(.bottom, idx + 1 < plan.visibleGearRows.count ? 5 : 0)
-                    .overlay(alignment: .bottom) {
-                        if idx + 1 < plan.visibleGearRows.count {
-                            Rectangle()
-                                .fill(hairlineColor.opacity(0.75))
-                                .frame(height: 0.6)
-                        }
-                    }
+                    .padding(.vertical, bandInset)
                 }
             }
 
             if plan.foldedGearCount > 0 {
-                HStack(spacing: 5) {
-                    Image(systemName: "ellipsis.circle.fill")
-                        .font(.system(size: 11))
-                    Text(L10n.t("另有 \(plan.foldedGearCount) 项装备已折叠", "+\(plan.foldedGearCount) more gear item(s) folded"))
-                        .font(.system(size: 11, weight: .semibold))
-                }
-                .foregroundStyle(ShaveTheme.accent)
-                .padding(.horizontal, 9)
-                .padding(.vertical, 4)
-                .background(Capsule().fill(ShaveTheme.accentSoft))
-                .padding(.top, 4)
+                Text(L10n.t("另有 \(plan.foldedGearCount) 项装备", "+\(plan.foldedGearCount) more gear items"))
+                    .font(.system(size: Layout.footerSize, weight: .medium))
+                    .foregroundStyle(secondaryInk)
+                    .frame(height: Layout.overflowHeight, alignment: .bottomLeading)
             }
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func gearCell(_ row: SOTDShareGearRow, width: CGFloat) -> some View {
+        HStack(alignment: .center, spacing: Layout.logoGap) {
+            Group {
+                if row.brand.isEmpty {
+                    Image(systemName: row.category.icon)
+                        .font(.system(size: 15, weight: .medium))
+                        .foregroundStyle(secondaryInk)
+                } else {
+                    BrandAvatarView(brand: row.brand, size: 32, maxWidth: Layout.logoWidth - 6, requestsMissingLogo: false)
+                }
+            }
+            .frame(width: Layout.logoWidth, height: Layout.logoHeight)
+            .background(subtleFill, in: RoundedRectangle(cornerRadius: 6))
+            .accessibilityHidden(true)
+
+            VStack(alignment: .leading, spacing: Layout.gearTextGap) {
+                Text(row.caption)
+                    .font(.system(size: Layout.captionSize, weight: .semibold))
+                    .foregroundStyle(secondaryInk)
+                    .lineLimit(1)
+                Text(row.primaryName)
+                    .font(.system(size: Layout.nameSize, weight: .semibold))
+                    .foregroundStyle(primaryInk)
+                    .lineLimit(plan.nameLineLimit)
+                    .fixedSize(horizontal: false, vertical: true)
+                if !row.secondarySpecs.isEmpty {
+                    Text(row.secondarySpecs)
+                        .font(.system(size: Layout.specSize))
+                        .foregroundStyle(secondaryInk)
+                        .lineLimit(plan.nameLineLimit == nil ? nil : 1)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
         .frame(width: width, alignment: .leading)
+    }
+
+    private var footer: some View {
+        HStack(alignment: .firstTextBaseline, spacing: Layout.footerGap) {
+            Text(payload.metaLine)
+                .font(.system(size: Layout.footerSize, weight: .medium))
+                .lineLimit(plan.nameLineLimit == nil ? nil : 2)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+
+            Text("WETSHAVE JOURNAL")
+                .font(.system(size: 10, weight: .semibold))
+                .tracking(1.35)
+                .fixedSize()
+                .frame(width: Layout.wordmarkWidth, alignment: .trailing)
+        }
+        .foregroundStyle(secondaryInk)
     }
 }
 
@@ -1025,7 +663,9 @@ enum SOTDShareCardRenderer {
             plan: plan
         )
 
-        let renderer = ImageRenderer(content: cardView)
+        let renderer = ImageRenderer(
+            content: cardView.environment(\.colorScheme, options.theme == .darkFilm ? .dark : .light)
+        )
         renderer.scale = 2.0
         renderer.proposedSize = ProposedViewSize(plan.canvasSize)
 

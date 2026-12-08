@@ -153,16 +153,20 @@ struct TagPill: View {
 /// 全宽圆角卡片容器（加宽内边距，提供 Apple 原生呼吸感）
 struct SectionCard<Content: View>: View {
     @Environment(\.colorScheme) private var scheme
+    let inset: CGFloat
+    let fillsHeight: Bool
     let content: Content
 
-    init(@ViewBuilder content: () -> Content) {
+    init(inset: CGFloat = 20, fillsHeight: Bool = false, @ViewBuilder content: () -> Content) {
+        self.inset = inset
+        self.fillsHeight = fillsHeight
         self.content = content()
     }
 
     var body: some View {
         content
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(20)
+            .frame(maxWidth: .infinity, maxHeight: fillsHeight ? .infinity : nil, alignment: .topLeading)
+            .padding(inset)
             .background(
                 RoundedRectangle(cornerRadius: 15, style: .continuous)
                     .fill(ShaveTheme.cardBackground(scheme))

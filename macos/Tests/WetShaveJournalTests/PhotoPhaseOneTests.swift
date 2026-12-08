@@ -182,6 +182,53 @@ final class PhotoPhaseOneTests: XCTestCase {
         XCTAssertTrue(PhotoStorageService(dataDirectory: cloud).verifyPhoto(hash: hash))
     }
 
+    func testLegacyGearPhotosAreBestEffortButSharedJournalHashStillBlocks() throws {
+        let dataDir = try directory()
+        let cloudDir = try directory()
+        let repo = JournalRepository(dataDirectoryURL: dataDir)
+        let localPhotos = PhotoStorageService(dataDirectory: dataDir)
+        let cloudPhotos = PhotoStorageService(dataDirectory: cloudDir)
+        let entry = JournalEntry(id: "e", date: "2026-10-01", fields: [
+            JournalField(label: "剃须皂", value: "Legacy Soap")
+        ])
+        var db = JournalDatabase(entries: [entry])
+        let gear = try XCTUnwrap(GearCatalogService.gearItems(for: .soap, in: db).first)
+        let bytes = Data("legacy gear photograph".utf8)
+        let hash = PhotoStorageService.digest(bytes)
+        var attachments = PhotoAttachments()
+        XCTAssertNotNil(attachments.attach(hash, to: gear))
+        db.photoAttachments = attachments
+        try repo.persist(db, createBackup: false, isReadOnlyProtected: false)
+        func sync() -> CloudSyncResult {
+            CloudSyncService.performBidirectionalSync(localRepository: repo, cloudSyncDirectory: cloudDir)
+        }
+
+        let first = sync()
+        XCTAssertEqual(first.status, .synced)
+        XCTAssertNil(first.photoSyncFailures)
+        XCTAssertEqual(first.legacyGearPhotoSyncFailures, 1)
+        let cloudFile = cloudDir.appendingPathComponent("journal.json")
+        let firstCloud = try Data(contentsOf: cloudFile)
+        XCTAssertEqual(try JSONDecoder().decode(JournalDatabase.self, from: firstCloud).photoAttachments, attachments)
+        XCTAssertEqual(sync().status, .upToDate)
+
+        db = try XCTUnwrap(repo.load())
+        db.photoAttachments?.entries["e"] = photoSet(hash, revision: r1)
+        try repo.persist(db, createBackup: false, isReadOnlyProtected: false)
+        let shared = sync()
+        XCTAssertEqual(shared.status, .partial)
+        XCTAssertEqual(shared.photoSyncFailures, 1)
+        XCTAssertNil(shared.legacyGearPhotoSyncFailures)
+        XCTAssertEqual(try Data(contentsOf: cloudFile), firstCloud)
+
+        try localPhotos.storeVerified(bytes, hash: hash)
+        XCTAssertEqual(sync().status, .synced)
+        XCTAssertTrue(cloudPhotos.verifyPhoto(hash: hash))
+        let final = try JSONDecoder().decode(JournalDatabase.self, from: Data(contentsOf: cloudFile))
+        XCTAssertEqual(final.photoAttachments?.entries["e"]?.activeHashes, [hash])
+        XCTAssertEqual(final.photoAttachments?.activeGearHashes, [hash])
+    }
+
     @MainActor
     func testHealthSessionOnlySkippedOrUncertainSurvivesReopen() throws {
         let dir = try directory()

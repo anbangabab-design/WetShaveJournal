@@ -41,6 +41,14 @@ struct AIChatCompletionResult: Sendable {
     let content: String
     let actualModel: String
     let webSearchEvidence: AIWebSearchEvidence
+    var citationURLs: Set<URL> = []
+
+    static func citationURL(_ raw: String?) -> URL? {
+        guard let raw, let url = URL(string: raw.trimmingCharacters(in: .whitespacesAndNewlines)),
+              let scheme = url.scheme?.lowercased(), ["https", "http"].contains(scheme),
+              let host = url.host, !host.isEmpty, url.user == nil, url.password == nil else { return nil }
+        return url
+    }
 }
 
 enum AIClientError: LocalizedError {
@@ -203,7 +211,10 @@ private struct ChatCompletionResponseEnvelope: Decodable {
             }
         }
         struct Annotation: Decodable {
+            struct Citation: Decodable { let url: String? }
             let type: String?
+            let url: String?
+            let url_citation: Citation?
         }
         let message: Message?
     }
@@ -373,7 +384,15 @@ struct AIClient: Sendable {
             evidence = .toolAcceptedUnverified
         }
 
-        return AIChatCompletionResult(content: content, actualModel: actualModel, webSearchEvidence: evidence)
+        let annotations = envelope.choices?.first?.message?.annotations ?? []
+        let citationStrings = (envelope.citations ?? []) + annotations.compactMap { annotation in
+            guard annotation.type?.lowercased().contains("citation") == true else { return nil }
+            return annotation.url_citation?.url ?? annotation.url
+        }
+        return AIChatCompletionResult(
+            content: content, actualModel: actualModel, webSearchEvidence: evidence,
+            citationURLs: Set(citationStrings.compactMap(AIChatCompletionResult.citationURL))
+        )
     }
 
     static func shouldDowngradeWebSearchTool(statusCode: Int, responseData: Data) -> Bool {

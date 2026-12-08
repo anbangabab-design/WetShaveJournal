@@ -54,20 +54,7 @@ struct GearEditorSheet: View {
     @State private var itemToDelete: GearItem? = nil
     @State private var saveErrorMessage: String? = nil
     @State private var showAILogoFinder: Bool = false
-
-    // 实拍照片多图管理状态
-    @State private var attachedPhotoHashes: [String] = []
-    @State private var initialPersistedPhotoHashes: Set<String> = []
-    @State private var initialCoverPhotoHash: String? = nil
-    @State private var coverPhotoHash: String? = nil
-    @State private var stagedPhotoDataByHash: [String: Data] = [:]
-    @State private var stagedPhotoThumbByHash: [String: CGImage] = [:]
-    @State private var isImportingPhotos: Bool = false
-    @State private var isPhotoDropTargeted: Bool = false
-    @State private var photoStatusMessage: String? = nil
-    @State private var photoStatusIsError: Bool = false
-    @State private var pasteEventMonitor: Any? = nil
-    @State private var lightboxPresentation: PhotoLightboxPresentation? = nil
+    @State private var metadataField: GearMetadataField?
 
     private var mergeCandidates: [GearItem] {
         guard let current = item else { return [] }
@@ -257,12 +244,12 @@ struct GearEditorSheet: View {
                             }
 
                             if category == .soap {
-                                TextField(L10n.t("皂基（可选）", "Soap base (optional)"), text: Binding(
+                                metadataEditorField(.soapBase, text: Binding(
                                     get: { soapBase }, set: { soapBase = $0; editedSoapBase = true }
                                 ))
                             }
                             if category.supportsSample {
-                                TextField(L10n.t("香调（可选）", "Scent notes (optional)"), text: Binding(
+                                metadataEditorField(.scentNotes, text: Binding(
                                     get: { scentNotes }, set: { scentNotes = $0; editedScentNotes = true }
                                 ))
                             }
@@ -289,8 +276,6 @@ struct GearEditorSheet: View {
                             }
                         }
                     }
-
-                    gearPhotosSection
 
                     if category == .razor {
                         SectionCard {
@@ -596,19 +581,13 @@ struct GearEditorSheet: View {
                 .buttonStyle(.borderedProminent)
                 .tint(ShaveTheme.accent)
                 .keyboardShortcut(.defaultAction)
-                .disabled((fullName.trimmingCharacters(in: .whitespaces).isEmpty && model.trimmingCharacters(in: .whitespaces).isEmpty) || store.isReadOnlyProtected || isImportingPhotos)
+                .disabled((fullName.trimmingCharacters(in: .whitespaces).isEmpty && model.trimmingCharacters(in: .whitespaces).isEmpty) || store.isReadOnlyProtected)
             }
             .padding(.horizontal, 22)
             .padding(.vertical, 16)
         }
         .frame(width: 680, height: 760)
-        .onAppear {
-            populate()
-            installPasteMonitor()
-        }
-        .onDisappear {
-            removePasteMonitor()
-        }
+        .onAppear { populate() }
         .sheet(isPresented: $showAILogoFinder) {
             AILogoFinderSheet(
                 initialBrand: brand.trimmingCharacters(in: .whitespacesAndNewlines),
@@ -616,9 +595,13 @@ struct GearEditorSheet: View {
             )
             .environmentObject(store)
         }
-        .sheet(item: $lightboxPresentation) { presentation in
-            PhotoLightboxView(presentation: presentation)
-                .environmentObject(store)
+        .sheet(item: $metadataField) { field in
+            GearMetadataReviewSheet(targets: metadataTarget(for: field).map { [$0] } ?? []) {
+                guard let live = liveMetadataItem else { return }
+                if !editedSoapBase { soapBase = live.soapBase ?? "" }
+                if !editedScentNotes { scentNotes = live.scentNotes ?? "" }
+            }
+            .environmentObject(store)
         }
         .gearDeleteConfirmation(
             targetItem: $itemToDelete,
@@ -630,9 +613,6 @@ struct GearEditorSheet: View {
             Button(L10n.t("合并", "Merge"), role: .destructive) {
                 saveErrorMessage = nil
                 if let src = item, let target = mergeCandidates.first(where: { $0.id == mergeTargetID }) {
-                    if !flushPendingPhotosIfNeeded(for: src) {
-                        return
-                    }
                     switch store.mergeGearItem(source: src, into: target) {
                     case .success:
                         dismiss()
@@ -654,10 +634,6 @@ struct GearEditorSheet: View {
             Button(L10n.t("拆分", "Split")) {
                 saveErrorMessage = nil
                 if let rk = rawKeyToSplit, let src = item {
-                    if !flushPendingPhotosIfNeeded(for: src) {
-                        rawKeyToSplit = nil
-                        return
-                    }
                     let result = store.splitRawKey(rk, from: src)
                     rawKeyToSplit = nil
                     switch result {
@@ -673,399 +649,35 @@ struct GearEditorSheet: View {
         }
     }
 
-    // MARK: - 实拍照片区块
-
-    private var effectiveCoverPhotoHash: String? {
-        if let coverPhotoHash, attachedPhotoHashes.contains(coverPhotoHash) { return coverPhotoHash }
-        return attachedPhotoHashes.first
+    private var liveMetadataItem: GearItem? {
+        guard let item else { return nil }
+        return store.gearItems(for: item.category).first { $0.id == item.id }
     }
 
-    private var currentPhotoPatch: PhotoAttachmentPatch {
-        let currentSet = Set(attachedPhotoHashes)
-        let added = attachedPhotoHashes.filter { !initialPersistedPhotoHashes.contains($0) }
-        let removed = Array(initialPersistedPhotoHashes.subtracting(currentSet)).sorted()
-        let nextCover = effectiveCoverPhotoHash
-        let coverUpdate: String? = (nextCover != initialCoverPhotoHash) ? nextCover : nil
-        return PhotoAttachmentPatch(addedHashes: added, removedHashes: removed, coverHash: coverUpdate)
-    }
-
-    private var currentStagedPhotos: [(hash: String, data: Data)] {
-        attachedPhotoHashes.compactMap { hash in
-            guard let data = stagedPhotoDataByHash[hash] else { return nil }
-            return (hash: hash, data: data)
+    private func metadataTarget(for field: GearMetadataField) -> GearMetadataTarget? {
+        guard !store.isReadOnlyProtected, let live = liveMetadataItem, category == live.category,
+              brand.trimmingCharacters(in: .whitespacesAndNewlines) == live.brand,
+              model.trimmingCharacters(in: .whitespacesAndNewlines) == live.model,
+              fullName.trimmingCharacters(in: .whitespacesAndNewlines) == live.name,
+              isSample == live.isSample else { return nil }
+        switch field {
+        case .soapBase: guard !editedSoapBase, soapBase.isEmpty else { return nil }
+        case .scentNotes: guard !editedScentNotes, scentNotes.isEmpty else { return nil }
         }
+        return GearMetadataTarget(item: live, in: store.database, requesting: [field])
     }
 
-    private var gearPhotosSection: some View {
-        SectionCard {
-            VStack(alignment: .leading, spacing: 12) {
-                HStack(spacing: 8) {
-                    Text(L10n.t("实拍照片", "Photos"))
-                        .font(.system(size: 16, weight: .semibold))
-                    if !attachedPhotoHashes.isEmpty {
-                        TagPill(text: "\(attachedPhotoHashes.count)", neutral: true)
-                            .fixedSize()
-                    }
-                    if isImportingPhotos {
-                        ProgressView().controlSize(.small)
-                    }
-                    Spacer(minLength: 8)
-                    Button {
-                        pickGearPhotoFiles()
-                    } label: {
-                        Label(L10n.t("添加照片", "Add Photos"), systemImage: "photo.badge.plus")
-                            .font(.system(size: 12.5, weight: .medium))
-                    }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
-                    .disabled(isImportingPhotos || store.isReadOnlyProtected)
-
-                    Button {
-                        _ = pasteGearPhotosFromClipboard(showEmptyHint: true)
-                    } label: {
-                        Label(L10n.t("粘贴", "Paste"), systemImage: "doc.on.clipboard")
-                            .font(.system(size: 12.5))
-                    }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
-                    .disabled(isImportingPhotos || store.isReadOnlyProtected)
-                }
-
-                if attachedPhotoHashes.isEmpty {
-                    HStack(spacing: 10) {
-                        ZStack {
-                            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                .fill(ShaveTheme.accentSoft)
-                                .frame(width: 36, height: 36)
-                            Image(systemName: "photo.on.rectangle.angled")
-                                .font(.system(size: 16, weight: .medium))
-                                .foregroundStyle(ShaveTheme.accent)
-                        }
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(L10n.t("添加器材实拍图，卡片将自动展示主视觉实拍", "Add photos to display a hero photo card in Gear Library"))
-                                .font(.system(size: 13, weight: .medium))
-                            Text(L10n.t("点击选图、拖拽照片到此处，或按 ⌘V 粘贴（支持多图与封面主图）", "Click to pick, drag & drop photos here, or press ⌘V to paste"))
-                                .font(.system(size: 11.5))
-                                .foregroundStyle(.secondary)
-                        }
-                        Spacer(minLength: 0)
-                    }
-                    .padding(10)
-                    .background(
-                        RoundedRectangle(cornerRadius: 10, style: .continuous)
-                            .fill(isPhotoDropTargeted ? ShaveTheme.accentSoft : ShaveTheme.subtleSurface(scheme))
-                    )
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 10, style: .continuous)
-                            .strokeBorder(
-                                isPhotoDropTargeted ? ShaveTheme.accent : ShaveTheme.cardBorder(scheme),
-                                style: StrokeStyle(lineWidth: isPhotoDropTargeted ? 1.5 : 1, dash: [5, 4])
-                            )
-                    )
-                    .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                    .onTapGesture {
-                        guard !store.isReadOnlyProtected else { return }
-                        pickGearPhotoFiles()
-                    }
-                } else {
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 10) {
-                            ForEach(Array(attachedPhotoHashes.enumerated()), id: \.element) { idx, hash in
-                                let isCover = (hash == effectiveCoverPhotoHash)
-                                gearPhotoTile(hash: hash, index: idx, isCover: isCover)
-                            }
-                        }
-                        .padding(.vertical, 2)
-                    }
-
-                    Text(L10n.t(
-                        "封面主图将作为器材库卡片主视觉 · 移除仅撤引用不删原文件 · 改名/合并/拆分自动保持归属",
-                        "Cover photo becomes the Gear Library card hero · Removing detaches reference only · Preserved across rename, merge & split"
-                    ))
-                    .font(.system(size: 11))
-                    .foregroundStyle(.tertiary)
-                }
-
-                if let msg = photoStatusMessage {
-                    HStack(spacing: 6) {
-                        Image(systemName: photoStatusIsError ? "exclamationmark.triangle.fill" : "info.circle.fill")
-                            .font(.system(size: 12))
-                            .foregroundStyle(photoStatusIsError ? ShaveTheme.crimson : ShaveTheme.amber)
-                        Text(msg)
-                            .font(.system(size: 12))
-                            .foregroundStyle(photoStatusIsError ? ShaveTheme.crimson : ShaveTheme.amber)
-                    }
-                }
-            }
-            .overlay(
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .stroke(isPhotoDropTargeted && !attachedPhotoHashes.isEmpty ? ShaveTheme.accent : Color.clear, lineWidth: 1.6)
-                    .padding(-6)
-                    .allowsHitTesting(false)
-            )
-            .onDrop(of: [.fileURL, .image], isTargeted: $isPhotoDropTargeted) { providers in
-                handleGearPhotoDrop(providers: providers)
-            }
-        }
-    }
-
-    private func gearPhotoTile(hash: String, index: Int, isCover: Bool) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            ZStack(alignment: .topTrailing) {
-                StoredPhotoThumbnailLoader(hash: hash, stagedThumbnail: stagedPhotoThumbByHash[hash], pixels: 240) { state in
-                    switch state {
-                    case .loading:
-                        ZStack {
-                            RoundedRectangle(cornerRadius: 9, style: .continuous)
-                                .fill(ShaveTheme.subtleSurface(scheme))
-                            ProgressView().controlSize(.small)
-                        }
-                        .frame(width: 104, height: 104)
-
-                    case .ready(let cgImage):
-                        Button {
-                            openGearPhotoLightbox(at: index)
-                        } label: {
-                            Color.clear
-                                .frame(width: 104, height: 104)
-                                .overlay {
-                                    Image(decorative: cgImage, scale: 1.0)
-                                        .resizable()
-                                        .interpolation(.high)
-                                        .scaledToFill()
-                                }
-                                .clipped()
-                                .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
-                                .contentShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
-                        }
-                        .buttonStyle(.plain)
-                        .help(L10n.t("点击打开灯箱查看大图", "Open in Lightbox"))
-
-                    case .pendingSync:
-                        PendingSyncPhotoTile(width: 104, height: 104)
-                    }
-                }
-                .overlay(alignment: .topLeading) {
-                    if isCover {
-                        HStack(spacing: 3) {
-                            Image(systemName: "star.fill")
-                                .font(.system(size: 8.5))
-                            Text(L10n.t("主图", "Cover"))
-                                .font(.system(size: 9.5, weight: .semibold))
-                        }
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 2.5)
-                        .background(Capsule().fill(Color.black.opacity(0.66)))
-                        .padding(5)
-                    }
-                }
-                .overlay(
-                    RoundedRectangle(cornerRadius: 9, style: .continuous)
-                        .stroke(isCover ? ShaveTheme.accent.opacity(0.75) : ShaveTheme.cardBorder(scheme), lineWidth: isCover ? 1.5 : 1)
-                        .allowsHitTesting(false)
-                )
-
+    private func metadataEditorField(_ field: GearMetadataField, text: Binding<String>) -> some View {
+        HStack(spacing: 8) {
+            TextField(field.label, text: text)
+            if item != nil {
                 Button {
-                    removeGearAttachedPhoto(hash)
+                    metadataField = field
                 } label: {
-                    Image(systemName: "xmark")
-                        .font(.system(size: 9.5, weight: .bold))
-                        .foregroundStyle(.white)
-                        .frame(width: 20, height: 20)
-                        .background(Circle().fill(Color.black.opacity(0.64)))
-                        .contentShape(Circle())
+                    Label(L10n.t("AI 补全", "AI Fill"), systemImage: "sparkles")
                 }
-                .buttonStyle(.plain)
-                .padding(5)
-                .disabled(store.isReadOnlyProtected)
-                .help(L10n.t("移除引用（不删原文件）", "Remove reference (keeps original file)"))
-            }
-
-            Button {
-                setGearCoverPhoto(hash)
-            } label: {
-                HStack(spacing: 3) {
-                    Image(systemName: isCover ? "star.fill" : "star")
-                        .font(.system(size: 9.5))
-                    Text(isCover ? L10n.t("当前主图", "Cover") : L10n.t("设为封面", "Set Cover"))
-                        .font(.system(size: 10.5, weight: isCover ? .semibold : .medium))
-                }
-                .frame(maxWidth: .infinity)
-                .foregroundStyle(isCover ? ShaveTheme.accent : .secondary)
-                .padding(.vertical, 3.5)
-                .background(Capsule().fill(isCover ? ShaveTheme.accentSoft : ShaveTheme.subtleSurface(scheme)))
-            }
-            .buttonStyle(.plain)
-            .disabled(isCover || store.isReadOnlyProtected)
-            .frame(width: 104)
-        }
-        .contextMenu {
-            Button {
-                openGearPhotoLightbox(at: index)
-            } label: {
-                Label(L10n.t("查看大图", "Open in Lightbox"), systemImage: "arrow.up.left.and.arrow.down.right")
-            }
-            if !isCover {
-                Button {
-                    setGearCoverPhoto(hash)
-                } label: {
-                    Label(L10n.t("设为封面主图", "Set as Cover"), systemImage: "star")
-                }
-            }
-            Divider()
-            Button(role: .destructive) {
-                removeGearAttachedPhoto(hash)
-            } label: {
-                Label(L10n.t("移除引用", "Remove Reference"), systemImage: "trash")
-            }
-            .disabled(store.isReadOnlyProtected)
-        }
-    }
-
-    private func openGearPhotoLightbox(at index: Int) {
-        let cover = effectiveCoverPhotoHash
-        let items: [LightboxPhotoItem] = attachedPhotoHashes.map { hash in
-            if let data = stagedPhotoDataByHash[hash] {
-                return LightboxPhotoItem(id: hash, source: .staged(hash: hash, jpegData: data), isCover: hash == cover)
-            }
-            return LightboxPhotoItem(id: hash, source: .stored(hash: hash), isCover: hash == cover)
-        }
-        lightboxPresentation = PhotoLightboxPresentation(
-            items: items,
-            initialIndex: index,
-            title: headerTitle
-        )
-    }
-
-    private func setGearCoverPhoto(_ hash: String) {
-        guard let idx = attachedPhotoHashes.firstIndex(of: hash) else { return }
-        coverPhotoHash = hash
-        if idx > 0 {
-            attachedPhotoHashes.remove(at: idx)
-            attachedPhotoHashes.insert(hash, at: 0)
-        }
-    }
-
-    private func removeGearAttachedPhoto(_ hash: String) {
-        attachedPhotoHashes.removeAll { $0 == hash }
-        stagedPhotoDataByHash.removeValue(forKey: hash)
-        stagedPhotoThumbByHash.removeValue(forKey: hash)
-        if coverPhotoHash == hash {
-            coverPhotoHash = attachedPhotoHashes.first
-        }
-    }
-
-    private func flushPendingPhotosIfNeeded(for targetItem: GearItem) -> Bool {
-        let patch = currentPhotoPatch
-        guard !patch.isEmpty else { return true }
-        switch store.applyGearPhotoPatch(patch, toGear: targetItem, stagedPhotos: currentStagedPhotos) {
-        case .success:
-            initialPersistedPhotoHashes = Set(attachedPhotoHashes)
-            initialCoverPhotoHash = effectiveCoverPhotoHash
-            stagedPhotoDataByHash.removeAll()
-            return true
-        case .failure(let error):
-            saveErrorMessage = error.localizedDescription
-            return false
-        }
-    }
-
-    private func installPasteMonitor() {
-        removePasteMonitor()
-        pasteEventMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
-            guard lightboxPresentation == nil, !showAILogoFinder, !store.isReadOnlyProtected else { return event }
-            let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
-            if flags == [.command],
-               event.charactersIgnoringModifiers?.lowercased() == "v",
-               PhotoInputHelper.hasClipboardImageWithoutPlainText() {
-                _ = pasteGearPhotosFromClipboard(showEmptyHint: false)
-                return nil
-            }
-            return event
-        }
-    }
-
-    private func removePasteMonitor() {
-        if let monitor = pasteEventMonitor {
-            NSEvent.removeMonitor(monitor)
-            pasteEventMonitor = nil
-        }
-    }
-
-    private func pickGearPhotoFiles() {
-        let urls = PhotoInputHelper.pickMultiplePhotoURLs(title: L10n.t("选择器材实拍照片", "Choose Gear Photos"))
-        guard !urls.isEmpty else { return }
-        importGearPhotoPayloads(urls.map { .fileURL($0) })
-    }
-
-    @discardableResult
-    private func pasteGearPhotosFromClipboard(showEmptyHint: Bool) -> Bool {
-        let payloads = PhotoInputHelper.clipboardPhotoPayloads()
-        if !payloads.isEmpty {
-            importGearPhotoPayloads(payloads)
-            return true
-        }
-        if showEmptyHint {
-            photoStatusIsError = false
-            photoStatusMessage = L10n.t("剪贴板中当前没有图片，请先复制或截图后再按 ⌘V", "No image in clipboard. Copy a photo first, then press ⌘V.")
-        }
-        return false
-    }
-
-    private func handleGearPhotoDrop(providers: [NSItemProvider]) -> Bool {
-        guard !store.isReadOnlyProtected else { return false }
-        return PhotoInputHelper.extractDroppedPayloads(from: providers) { payloads in
-            Task { @MainActor in
-                if payloads.isEmpty {
-                    photoStatusIsError = false
-                    photoStatusMessage = L10n.t("未检测到可导入的图片文件", "No supported image files found in drop")
-                } else {
-                    importGearPhotoPayloads(payloads)
-                }
-            }
-        }
-    }
-
-    private func importGearPhotoPayloads(_ payloads: [PhotoImportPayload]) {
-        guard !payloads.isEmpty else { return }
-        isImportingPhotos = true
-        photoStatusMessage = nil
-        photoStatusIsError = false
-        let storage = store.photoStorage
-        Task {
-            let outcome = await PhotoInputHelper.preparePayloads(payloads, using: storage, thumbPixels: 240)
-            await MainActor.run {
-                isImportingPhotos = false
-                var addedCount = 0
-                var duplicateCount = 0
-                for prepared in outcome.photos {
-                    if !store.isLocalPhotoPresent(hash: prepared.hash) {
-                        stagedPhotoDataByHash[prepared.hash] = prepared.jpegData
-                    }
-                    if let thumb = prepared.thumbnail {
-                        stagedPhotoThumbByHash[prepared.hash] = thumb
-                    }
-                    if !attachedPhotoHashes.contains(prepared.hash) {
-                        attachedPhotoHashes.append(prepared.hash)
-                        if coverPhotoHash == nil {
-                            coverPhotoHash = prepared.hash
-                        }
-                        addedCount += 1
-                    } else {
-                        duplicateCount += 1
-                    }
-                }
-                if addedCount > 0 && outcome.failedCount > 0 {
-                    photoStatusIsError = false
-                    photoStatusMessage = L10n.t("已添加 \(addedCount) 张照片（\(outcome.failedCount) 张读取失败），点击「保存」生效", "Added \(addedCount) photo(s) (\(outcome.failedCount) failed). Click Save to apply.")
-                } else if addedCount == 0 && outcome.failedCount > 0 {
-                    photoStatusIsError = true
-                    photoStatusMessage = L10n.t("无法读取所选图片文件", "Could not read selected image file(s).")
-                } else if addedCount == 0 && duplicateCount > 0 {
-                    photoStatusIsError = false
-                    photoStatusMessage = L10n.t("所选照片已存在于该器材的实拍列表中", "Selected photo(s) are already attached to this gear item.")
-                }
+                .controlSize(.small)
+                .disabled(metadataTarget(for: field) == nil)
             }
         }
     }
@@ -1092,19 +704,8 @@ struct GearEditorSheet: View {
         guard let item = item else {
             category = defaultCategory
             status = GearStatus.normalized(nil, for: defaultCategory)
-            attachedPhotoHashes = []
-            initialPersistedPhotoHashes = []
-            coverPhotoHash = nil
-            initialCoverPhotoHash = nil
             return
         }
-        let existingPhotos = store.gearPhotoSet(for: item)
-        let ordered = existingPhotos.orderedActiveHashes
-        attachedPhotoHashes = ordered
-        initialPersistedPhotoHashes = Set(ordered)
-        coverPhotoHash = existingPhotos.effectiveCover
-        initialCoverPhotoHash = existingPhotos.effectiveCover
-
         category = item.category
         brand = item.brand
         model = item.model
@@ -1171,12 +772,6 @@ struct GearEditorSheet: View {
         if let bm = res.brushMaterial, (!protectExistingValues || brushMaterial == nil) { brushMaterial = bm }
         if let tr = res.badgerTreatment, (!protectExistingValues || badgerTreatment == nil) { badgerTreatment = tr }
         if let bb = res.badgerBand, (!protectExistingValues || badgerBand == nil) { badgerBand = bb }
-        if soapBase.isEmpty, !editedSoapBase, item?.soapBaseCleared != true {
-            soapBase = res.soapBase ?? ""
-        }
-        if scentNotes.isEmpty, !editedScentNotes, item?.scentNotesCleared != true {
-            scentNotes = res.scentNotes ?? ""
-        }
         applyString(res.knotSize, to: &knotSize)
         if let sh = res.knotShape, (!protectExistingValues || knotShape == nil) { knotShape = sh }
         if res.confidence < 0.72 {
@@ -1232,9 +827,7 @@ struct GearEditorSheet: View {
             rawKeys: item?.rawKeys ?? [],
             category: category,
             newOverride: sanitized,
-            clearPending: !isPending,
-            photoPatch: currentPhotoPatch,
-            stagedPhotos: currentStagedPhotos
+            clearPending: !isPending
         ) {
         case .success:
             dismiss()

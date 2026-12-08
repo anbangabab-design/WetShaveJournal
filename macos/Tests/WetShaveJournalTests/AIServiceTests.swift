@@ -237,87 +237,69 @@ final class AIServiceTests: XCTestCase {
         XCTAssertEqual(report.failures.count, 1)
     }
 
-    func testSOTDPhotoRecognitionPayloadCompressionAndVisionUnsupportedError() async throws {
-        // 1. 验证超大图等比压缩至长边 <= 1280px 并输出 data:image/jpeg;base64,...
-        let bigRep = NSBitmapImageRep(
-            bitmapDataPlanes: nil,
-            pixelsWide: 2560,
-            pixelsHigh: 1280,
-            bitsPerSample: 8,
-            samplesPerPixel: 4,
-            hasAlpha: true,
-            isPlanar: false,
-            colorSpaceName: .deviceRGB,
-            bytesPerRow: 0,
-            bitsPerPixel: 0
-        )!
-        let bigImage = NSImage(size: NSSize(width: 2560, height: 1280))
-        bigImage.addRepresentation(bigRep)
-
-        let dataURL = try XCTUnwrap(SOTDPhotoCompressor.compressToJPEGDataURL(image: bigImage, maxLongEdge: 1280, quality: 0.82))
-        XCTAssertTrue(dataURL.hasPrefix("data:image/jpeg;base64,"))
-        let b64 = String(dataURL.dropFirst("data:image/jpeg;base64,".count))
-        let decodedData = try XCTUnwrap(Data(base64Encoded: b64))
-        let decodedRep = try XCTUnwrap(NSBitmapImageRep(data: decodedData))
-        XCTAssertEqual(decodedRep.pixelsWide, 1280)
-        XCTAssertEqual(decodedRep.pixelsHigh, 640)
-
-        // 2. 验证多模态请求体结构与器材库匹配解析
+    func testSharedVisionRequestAndUnsupportedErrorForLogoReview() async throws {
+        let dataURL = "data:image/jpeg;base64,YQ=="
         let transport = MockAITransport(handlers: [
             { req in
-                let bodyObj = try XCTUnwrap(JSONSerialization.jsonObject(with: req.httpBody ?? Data()) as? [String: Any])
-                let messages = try XCTUnwrap(bodyObj["messages"] as? [[String: Any]])
-                XCTAssertEqual(messages.count, 2)
+                let body = try XCTUnwrap(JSONSerialization.jsonObject(with: req.httpBody ?? Data()) as? [String: Any])
+                let messages = try XCTUnwrap(body["messages"] as? [[String: Any]])
                 let userContent = try XCTUnwrap(messages[1]["content"] as? [[String: Any]])
-                XCTAssertEqual(userContent.count, 2)
-                XCTAssertEqual(userContent[0]["type"] as? String, "text")
-                XCTAssertEqual(userContent[1]["type"] as? String, "image_url")
-                let imgObj = try XCTUnwrap(userContent[1]["image_url"] as? [String: Any])
-                XCTAssertEqual(imgObj["url"] as? String, dataURL)
-
-                let contentJSON = #"{"razor":"Blackland Blackbird Ti","blade":"Gillette Nacet","brush":"Oumo 26mm","soap":"MDC Absinthe","bowl":null,"preShave":null,"afterShave":null,"uncertainNote":"刀片包装反光请确认"}"#
-                let envelope: [String: Any] = [
-                    "model": "gemini-2.5-pro",
-                    "choices": [["message": ["content": contentJSON]]]
-                ]
-                let respData = try JSONSerialization.data(withJSONObject: envelope)
-                return (respData, self.httpResp(200))
-            }
-        ])
-        let svc = WebGearRecognizer(transport: transport, enableFreeCommunityFallback: false)
-        let result = try await svc.recognizeSOTDPhoto(
-            imageDataURL: dataURL,
-            catalog: [.razor: ["Blackland Blackbird Ti"], .blade: ["Gillette Nacet"]],
-            aiConfig: makeConfig(googleSearch: false)
-        )
-        XCTAssertEqual(result.razor, "Blackland Blackbird Ti")
-        XCTAssertEqual(result.blade, "Gillette Nacet")
-        XCTAssertEqual(result.brush, "Oumo 26mm")
-        XCTAssertEqual(result.soap, "MDC Absinthe")
-        XCTAssertNil(result.bowl)
-        XCTAssertEqual(result.recognizedFieldCount, 4)
-        XCTAssertEqual(result.uncertainNote, "刀片包装反光请确认")
-
-        // 3. 验证纯文本模型不支持 image_url 时准确映射为 AIClientError.visionNotSupported
-        let textOnlyTransport = MockAITransport(handlers: [
+                XCTAssertEqual(userContent.map { $0["type"] as? String }, ["text", "image_url"])
+                let image = try XCTUnwrap(userContent.last?["image_url"] as? [String: Any])
+                XCTAssertEqual(image["url"] as? String, dataURL)
+                return (Data(#"{"choices":[{"message":{"content":"OK"}}]}"#.utf8), self.httpResp(200))
+            },
             { _ in
-                let err = #"{"error":{"message":"Invalid request: unknown variant `image_url`, expected string content"}}"#
-                return (Data(err.utf8), self.httpResp(400))
+                let error = #"{"error":{"message":"unknown variant `image_url`, expected string content"}}"#
+                return (Data(error.utf8), self.httpResp(400))
             }
         ])
-        let svc2 = WebGearRecognizer(transport: textOnlyTransport, enableFreeCommunityFallback: false)
+        let client = AIClient(transport: transport)
+        let config = makeConfig(googleSearch: false)
+        let result = try await client.chatCompletion(system: "Review logo", user: "Candidate", imageDataURL: dataURL, config: config)
+        XCTAssertEqual(result.content, "OK")
         do {
-            _ = try await svc2.recognizeSOTDPhoto(
-                imageDataURL: dataURL,
-                catalog: [:],
-                aiConfig: makeConfig(deepSeek: true)
-            )
-            XCTFail("Expected visionNotSupported error")
-        } catch let err as AIClientError {
-            guard case .visionNotSupported = err else {
-                return XCTFail("Expected .visionNotSupported, got \(err)")
-            }
+            _ = try await client.chatCompletion(system: "Review logo", user: "Candidate", imageDataURL: dataURL, config: config)
+            XCTFail("Expected visionNotSupported")
+        } catch let error as AIClientError {
+            guard case .visionNotSupported = error else { return XCTFail("Unexpected error: \(error)") }
         }
+    }
+
+    func testMetadataRelaySuggestionsKeepOriginalBaseAndChineseNotesForReview() async throws {
+        let rule = GearOverride(brand: "Example", name: "Example Forest V2", model: "Forest V2")
+        let db = JournalDatabase(overrides: ["剃须皂|exampleforestv2": rule])
+        let item = try XCTUnwrap(GearCatalogService.gearItems(for: .soap, in: db).first)
+        let target = try XCTUnwrap(GearMetadataTarget(item: item, in: db, requesting: [.soapBase, .scentNotes]))
+        let content = #"""
+        {"items":[{"id":0,"name":"Example Forest V2",
+        "soapBase":{"original":"Forest Base V2","excerpt":"Forest Base V2","sourceURL":"https://example.net/forest"},
+        "scentNotes":{"notes":[{"original":"Bergamot","chinese":"佛手柑"},{"original":"Rose","chinese":"玫瑰"},{"original":"Cedar","chinese":"雪松"}],
+        "excerpt":"Cedar, rosemary and bergamot","sourceURL":"https://example.net/forest"}}]}
+        """#
+        func response(cited: Bool) throws -> Data {
+            var envelope: [String: Any] = ["choices": [["message": ["content": content]]]]
+            if cited { envelope["citations"] = ["https://example.net/forest"] }
+            return try JSONSerialization.data(withJSONObject: envelope)
+        }
+        let uncited = try response(cited: false)
+        let cited = try response(cited: true)
+        let transport = MockAITransport(handlers: [
+            { _ in (uncited, self.httpResp(200)) },
+            { _ in (cited, self.httpResp(200)) },
+            { _ in (uncited, self.httpResp(200)) }
+        ])
+        let service = WebGearRecognizer(transport: transport)
+        let relay = try await service.supplementGearMetadata(targets: [target], config: makeConfig()) { _ in }
+        XCTAssertEqual(relay.proposals.map(\.value), ["Forest Base V2", "佛手柑、雪松"])
+        XCTAssertTrue(relay.proposals.allSatisfy { !$0.hasCitation })
+        XCTAssertEqual(relay.proposals.last?.unsupportedTerms, ["玫瑰"])
+        let linked = try await service.supplementGearMetadata(targets: [target], config: makeConfig()) { _ in }
+        XCTAssertTrue(linked.proposals.allSatisfy { $0.sourceURL?.absoluteString == "https://example.net/forest" })
+        let plain = try await service.supplementGearMetadata(targets: [target], config: makeConfig(googleSearch: false)) { _ in }
+        XCTAssertTrue(plain.proposals.isEmpty)
+        XCTAssertTrue(plain.searchWasUnavailable)
+        XCTAssertEqual(plain.unavailableFields, 2)
     }
 
     func testBrandLogoImageProcessorTrimCircleAndBlankFiltering() throws {

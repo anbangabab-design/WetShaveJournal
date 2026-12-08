@@ -2,9 +2,9 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
-VERSION="1.5.0"
+VERSION="1.5.1"
 BUNDLE_SHORT_VERSION="$(cut -d. -f1-3 <<< "$VERSION")"
-BUILD_NUM="32"
+BUILD_NUM="34"
 APP_NAME="WetShaveJournal"
 ARCH_TAG="arm64"
 STAGE_DIR="/tmp/WetShaveJournal_stage"
@@ -36,6 +36,12 @@ APP_SIGN_IDENTITY="${WSJ_APP_SIGN_IDENTITY:--}"
 PKG_SIGN_IDENTITY="${WSJ_PKG_SIGN_IDENTITY:-}"
 NOTARY_PROFILE="${WSJ_NOTARY_PROFILE:-}"
 
+# Workspace runners may already sandbox the compiler and reject a nested Swift macro sandbox.
+SWIFT_PLUGIN_FLAGS=()
+if [ "${WSJ_SWIFT_DISABLE_PLUGIN_SANDBOX:-0}" = "1" ]; then
+  SWIFT_PLUGIN_FLAGS=(-Xfrontend -disable-sandbox)
+fi
+
 mkdir -p "$TMP_CACHE"
 rm -rf "$STAGE_DIR"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Helpers" "$APP/Contents/Resources"
@@ -44,6 +50,7 @@ echo "[1/5] Compiling WetShaveJournal v${VERSION} (Build ${BUILD_NUM}) & Updater
 swiftc -O -swift-version 5 -parse-as-library -target arm64-apple-macosx26.0 \
   -sdk "$SDK_PATH" \
   -module-cache-path "$TMP_CACHE" \
+  ${SWIFT_PLUGIN_FLAGS[@]+"${SWIFT_PLUGIN_FLAGS[@]}"} \
   -framework SwiftUI -framework Charts -framework AppKit -framework Foundation -framework UniformTypeIdentifiers -framework Security \
   "$SCRIPT_DIR/Sources/WetShaveJournal/"*.swift \
   -o "$TMP_BIN"
@@ -51,6 +58,7 @@ swiftc -O -swift-version 5 -parse-as-library -target arm64-apple-macosx26.0 \
 swiftc -O -swift-version 5 -target arm64-apple-macosx26.0 \
   -sdk "$SDK_PATH" \
   -module-cache-path "$TMP_CACHE" \
+  ${SWIFT_PLUGIN_FLAGS[@]+"${SWIFT_PLUGIN_FLAGS[@]}"} \
   -framework Foundation \
   "$SCRIPT_DIR/Sources/WetShaveJournalUpdater/main.swift" \
   -o "$TMP_UPDATER_BIN"
@@ -115,12 +123,19 @@ ln -s /Applications "$DMG_STAGE_DIR/Applications"
 # Finder 图标视图预设：应用在左，Applications 拖拽目标在右。
 cp "$SCRIPT_DIR/Resources/InstallerWindow.dsstore" "$DMG_STAGE_DIR/.DS_Store"
 
-hdiutil create \
+if ! hdiutil create \
   -volname "${APP_NAME} ${VERSION}" \
   -srcfolder "$DMG_STAGE_DIR" \
   -ov \
   -format UDZO \
-  "$DMG_PATH"
+  "$DMG_PATH"; then
+  # Source-folder creation needs a disk device. Build the HFS+ image without mounting it.
+  HYBRID_DMG="${DMG_STAGE_DIR}.hybrid.dmg"
+  hdiutil makehybrid -hfs -hfs-volume-name "${APP_NAME} ${VERSION}" \
+    -ov -o "$HYBRID_DMG" "$DMG_STAGE_DIR"
+  hdiutil convert "$HYBRID_DMG" -format UDZO -ov -o "$DMG_PATH"
+  rm -f "$HYBRID_DMG"
+fi
 rm -rf "$DMG_STAGE_DIR"
 
 if [ "$APP_SIGN_IDENTITY" != "-" ]; then
@@ -139,6 +154,11 @@ rm -rf "$TMP_SRC"
 mkdir -p "$TMP_SRC"
 cp "$SCRIPT_DIR/Package.swift" "$SCRIPT_DIR/build.sh" "$TMP_SRC/"
 [ -f "$SCRIPT_DIR/CHANGES_v1.1.0.md" ] && cp "$SCRIPT_DIR/CHANGES_v1.1.0.md" "$TMP_SRC/"
+if [ -f "$SCRIPT_DIR/../RELEASE_NOTES.md" ]; then
+  cp "$SCRIPT_DIR/../RELEASE_NOTES.md" "$TMP_SRC/"
+elif [ -f "$SCRIPT_DIR/RELEASE_NOTES.md" ]; then
+  cp "$SCRIPT_DIR/RELEASE_NOTES.md" "$TMP_SRC/"
+fi
 cp -R "$SCRIPT_DIR/Sources" "$TMP_SRC/Sources"
 cp -R "$SCRIPT_DIR/Resources" "$TMP_SRC/Resources"
 [ -d "$SCRIPT_DIR/Tests" ] && cp -R "$SCRIPT_DIR/Tests" "$TMP_SRC/Tests"

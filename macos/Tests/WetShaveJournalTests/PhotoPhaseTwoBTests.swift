@@ -199,25 +199,20 @@ final class PhotoPhaseTwoBTests: XCTestCase {
         let soapA = try XCTUnwrap(store.gearItems(for: .soap).first(where: { $0.name == "Soap Alpha" }))
         let soapB = try XCTUnwrap(store.gearItems(for: .soap).first(where: { $0.name == "Soap Beta" }))
 
-        // 挂图、设主图、移除引用（保留原文件）
-        let attachedA = try store.attachPhotos(urls: [img1, img2], toGear: soapA).get()
-        let h1 = attachedA[0]
-        let h2 = attachedA[1]
-        XCTAssertEqual(store.gearCoverPhotoHash(for: soapA), h1)
-        XCTAssertEqual(store.gearPhotoHashes(for: soapA), [h1, h2])
-
-        try store.setGearPhotoCover(h2, forGear: soapA).get()
-        XCTAssertEqual(store.gearCoverPhotoHash(for: soapA), h2)
+        var legacy = store.database
+        let h1 = try store.photoStorage.importPhoto(from: img1)
+        let h2 = try store.photoStorage.importPhoto(from: img2)
+        let h3 = try store.photoStorage.importPhoto(from: img3)
+        var attachments = PhotoAttachments()
+        XCTAssertTrue(attachments.applyGearPatch(
+            PhotoAttachmentPatch(addedHashes: [h1, h2], coverHash: h2), category: .soap, keys: soapA.rawKeys
+        ))
+        XCTAssertNotNil(attachments.attach(h3, to: soapB))
+        legacy.photoAttachments = attachments
+        try store.repository.persist(legacy, createBackup: false, isReadOnlyProtected: false)
+        store.load()
         XCTAssertEqual(store.gearPhotoHashes(for: soapA), [h2, h1])
-
-        try store.removeGearPhoto(h1, fromGear: soapA).get()
-        XCTAssertEqual(store.gearPhotoHashes(for: soapA), [h2])
-        XCTAssertTrue(store.photoStorage.verifyPhoto(hash: h1))
-
-        // 重新挂回 h1，验证可正常复活且主图保持 h2
-        _ = try store.attachPhotos(urls: [img1], toGear: soapA).get()
-        XCTAssertEqual(store.gearPhotoHashes(for: soapA), [h2, h1])
-        XCTAssertEqual(store.gearCoverPhotoHash(for: soapA), h2)
+        XCTAssertEqual(store.gearCoverPhotoHash(for: soapB), h3)
 
         // 改名后读取照片归属不乱
         var renamedOv = GearOverride.from(item: soapA)
@@ -228,10 +223,6 @@ final class PhotoPhaseTwoBTests: XCTestCase {
         let renamedA = try XCTUnwrap(store.gearItems(for: .soap).first(where: { $0.name == "Artisan Soap Alpha Renamed" }))
         XCTAssertEqual(store.gearCoverPhotoHash(for: renamedA), h2)
         XCTAssertEqual(store.gearPhotoHashes(for: renamedA), [h2, h1])
-
-        // 给 Soap Beta 挂图 h3，然后将 renamedA 合并至 soapB
-        let h3 = try XCTUnwrap(store.attachPhotos(urls: [img3], toGear: soapB).get().first)
-        XCTAssertEqual(store.gearCoverPhotoHash(for: soapB), h3)
 
         try store.mergeGearItem(source: renamedA, into: soapB).get()
         let mergedB = try XCTUnwrap(store.gearItems(for: .soap).first(where: { $0.name == "Soap Beta" }))
@@ -268,48 +259,5 @@ final class PhotoPhaseTwoBTests: XCTestCase {
         XCTAssertEqual(store.gearCoverPhotoHash(for: remainingC), h2)
         XCTAssertEqual(store.gearPhotoHashes(for: remainingC), [h2, h1])
         XCTAssertTrue(store.gearPhotoHashes(for: splitItem).isEmpty)
-    }
-
-    func testNewGearCreationWithStagedPhotosAndSimultaneousRenamePlusPhotoEdit() throws {
-        let dataDir = try tempDir("wsj-p2b-newgear-")
-        let cacheDir = try tempDir("wsj-p2b-cache-")
-        let store = JournalStore(dataDirectoryURL: dataDir, photoCacheDirectoryURL: cacheDir, loadUserPreferences: false)
-
-        let p1 = try store.photoStorage.preparePhoto(data: try makeImageData(width: 240, height: 240, r: 0.1, g: 0.4, b: 0.7))
-        let p2 = try store.photoStorage.preparePhoto(data: try makeImageData(width: 240, height: 240, r: 0.7, g: 0.4, b: 0.1))
-        let p3 = try store.photoStorage.preparePhoto(data: try makeImageData(width: 240, height: 240, r: 0.4, g: 0.7, b: 0.2))
-
-        // 新增器材同时挂载两张实拍图并指定第二张为主图
-        let newOv = GearOverride(brand: "Blutt", name: "Blutt BR-1 0.86", model: "BR-1 0.86", status: .active)
-        try store.updateGearItem(
-            rawKeys: [],
-            category: .razor,
-            newOverride: newOv,
-            clearPending: true,
-            photoPatch: PhotoAttachmentPatch(addedHashes: [p1.hash, p2.hash], coverHash: p2.hash),
-            stagedPhotos: [(p1.hash, p1.data), (p2.hash, p2.data)]
-        ).get()
-
-        let created = try XCTUnwrap(store.gearItems(for: .razor).first(where: { $0.name == "Blutt BR-1 0.86" }))
-        XCTAssertEqual(store.gearCoverPhotoHash(for: created), p2.hash)
-        XCTAssertEqual(store.gearPhotoHashes(for: created), [p2.hash, p1.hash])
-
-        // 同时改名 + 加 p3 + 撤 p1 + 切主图为 p3
-        var editedOv = GearOverride.from(item: created)
-        editedOv.name = "Blutt BR-1 0.99"
-        editedOv.model = "BR-1 0.99"
-        try store.updateGearItem(
-            rawKeys: created.rawKeys,
-            category: .razor,
-            newOverride: editedOv,
-            clearPending: true,
-            photoPatch: PhotoAttachmentPatch(addedHashes: [p3.hash], removedHashes: [p1.hash], coverHash: p3.hash),
-            stagedPhotos: [(p3.hash, p3.data)]
-        ).get()
-
-        let renamed = try XCTUnwrap(store.gearItems(for: .razor).first(where: { $0.name == "Blutt BR-1 0.99" }))
-        XCTAssertEqual(store.gearCoverPhotoHash(for: renamed), p3.hash)
-        XCTAssertEqual(store.gearPhotoHashes(for: renamed), [p3.hash, p2.hash])
-        XCTAssertTrue(store.photoStorage.verifyPhoto(hash: p1.hash))
     }
 }

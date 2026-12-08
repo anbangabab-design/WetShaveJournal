@@ -121,117 +121,97 @@ final class PhotoPhaseThreeTests: XCTestCase {
         XCTAssertTrue(reddit.contains(#"CustomBlade\_Pro"#))
     }
 
-    // MARK: - 2. 杂志风分享图排版规划、小红书 3:4 防溢出降级测量与 2× ImageRenderer 导出
+    // MARK: - 2. 分享图画廊布局、等比预览和导出
 
-    func testShareCardLayoutMeasurementXiaohongshuDegradationAnd2xExport() throws {
-        // 横图 -> 通栏；竖图/方图 -> 并排；无图 -> 纯文字
-        let shortPayload = SOTDShareCardPayload(
-            entryID: "s1",
-            date: "2026-12-04",
-            intervalText: "间隔 2 天",
-            resultText: "BBS 婴儿肌",
-            resultIsBBS: true,
-            irritationText: "无痛",
-            irritationLevel: .painless,
-            gearRows: [
-                SOTDShareGearRow(id: "r0", category: .razor, slotLabel: "剃须刀", primaryName: "Blutt BR-1 0.99", secondarySpecs: "不锈钢 · SB · 0.99"),
-                SOTDShareGearRow(id: "b0", category: .blade, slotLabel: "刀片", primaryName: "Gillette Nacet", secondarySpecs: "第 2 次"),
-                SOTDShareGearRow(id: "s0", category: .soap, slotLabel: "剃须皂", primaryName: "MDC Fougere", secondarySpecs: "")
-            ],
-            prepSummary: "刷取 · 碗起 · 明矾",
-            passesSummary: "顺刮 / 逆刮 / 补刀",
-            freeNote: "私人备注内容默认隐藏"
-        )
-
-        var defaultOpts = SOTDShareCardOptions()
-        defaultOpts.aspect = .xiaohongshu3x4
-
-        let landscapePlan = SOTDShareCardLayoutPlanner.plan(payload: shortPayload, photoPixelSize: CGSize(width: 1600, height: 900), options: defaultOpts)
-        if case .topBanner = landscapePlan.photoPlacement {} else {
-            XCTFail("Expected landscape photo to use .topBanner placement")
-        }
-        XCTAssertNil(landscapePlan.displayedNote, "Free note must stay hidden by default")
-        XCTAssertEqual(landscapePlan.canvasSize, CGSize(width: 540, height: 720))
-        XCTAssertEqual(landscapePlan.foldedGearCount, 0)
-        XCTAssertLessThanOrEqual(landscapePlan.measuredContentHeight, 720)
-
-        let portraitPlan = SOTDShareCardLayoutPlanner.plan(payload: shortPayload, photoPixelSize: CGSize(width: 900, height: 1200), options: defaultOpts)
-        if case .sideBySide = portraitPlan.photoPlacement {} else {
-            XCTFail("Expected portrait photo to use .sideBySide placement")
-        }
-
-        let squarePlan = SOTDShareCardLayoutPlanner.plan(payload: shortPayload, photoPixelSize: CGSize(width: 1000, height: 1000), options: defaultOpts)
-        if case .sideBySide = squarePlan.photoPlacement {} else {
-            XCTFail("Expected square photo to use .sideBySide placement")
-        }
-
-        var textOnlyOpts = defaultOpts
-        textOnlyOpts.forceTextOnly = true
-        textOnlyOpts.includeFreeNote = true
-        let textOnlyPlan = SOTDShareCardLayoutPlanner.plan(payload: shortPayload, photoPixelSize: CGSize(width: 1600, height: 900), options: textOnlyOpts)
-        XCTAssertEqual(textOnlyPlan.photoPlacement, .none)
-        XCTAssertEqual(textOnlyPlan.displayedNote, shortPayload.freeNote)
-
-        // 构造超密装备（双刀 + 双刀片 + 全部品类 + 长型号换行 + 详尽次要规格 + 自由备注 + 横图），验证 3:4 顺序降级并折叠超出装备
-        let denseRows: [SOTDShareGearRow] = [
-            SOTDShareGearRow(id: "r1", category: .razor, slotLabel: "剃须刀 1", primaryName: "Wolfman WR2 1.05 Polished Stainless Steel Custom Edition Long Handle", secondarySpecs: "DE · 不锈钢 · SB · 1.05mm"),
-            SOTDShareGearRow(id: "r2", category: .razor, slotLabel: "剃须刀 2", primaryName: "Blackland Blackbird Titanium Satin Finish Limited Batch", secondarySpecs: "DE · 钛合金 · SB · Standard"),
-            SOTDShareGearRow(id: "bl1", category: .blade, slotLabel: "刀片 1", primaryName: "Gillette Nacet Stainless Double Edge Blade", secondarySpecs: "第 2 次 · DE"),
-            SOTDShareGearRow(id: "bl2", category: .blade, slotLabel: "刀片 2", primaryName: "Feather New Hi-Stainless Platinum Coated", secondarySpecs: "第 1 次 · DE"),
-            SOTDShareGearRow(id: "br", category: .brush, slotLabel: "剃须刷", primaryName: "Shavemac Silvertip Two Band Custom Chisel & Hound", secondarySpecs: "Chisel & Hound 柄 · 26mm · 獾毛 · 两段 · 扇形"),
-            SOTDShareGearRow(id: "sp", category: .soap, slotLabel: "剃须皂", primaryName: "Barrister and Mann Omnibus Seville Artisan Shaving Soap", secondarySpecs: "Omnibus 皂基 · 柠檬/佛手柑/迷迭香/薰衣草/广藿香/橡苔"),
-            SOTDShareGearRow(id: "bw", category: .bowl, slotLabel: "剃须碗", primaryName: "Captain's Choice Copper Heavyweight Lather Bowl", secondarySpecs: "红铜手工锤纹"),
-            SOTDShareGearRow(id: "ps", category: .preShave, slotLabel: "须前", primaryName: "Proraso Refreshing Eucalyptus & Menthol Pre-Shave Cream", secondarySpecs: "薄荷桉树清凉"),
-            SOTDShareGearRow(id: "as", category: .afterShave, slotLabel: "须后", primaryName: "Barrister and Mann Seville Aftershave Splash Deluxe", secondarySpecs: "理发店柑橘馥奇 · 小样")
+    func testShareCardGalleryKeepsSixGearItemsAndPhotoInFixedCanvas() throws {
+        let rows = [
+            SOTDShareGearRow(id: "razor", category: .razor, slotLabel: "剃须刀", primaryName: "BR-1", secondarySpecs: "1.20 · 不锈钢", brand: "Blutt"),
+            SOTDShareGearRow(id: "blade", category: .blade, slotLabel: "刀片", primaryName: "Silver Blue", secondarySpecs: "第 1 次", brand: "Gillette"),
+            SOTDShareGearRow(id: "brush", category: .brush, slotLabel: "剃须刷", primaryName: "老毛 20", secondarySpecs: "", brand: "Frank Shaving"),
+            SOTDShareGearRow(id: "soap", category: .soap, slotLabel: "剃须皂", primaryName: "Almond Leather", secondarySpecs: "", brand: "House of Mammoth"),
+            SOTDShareGearRow(id: "pre", category: .preShave, slotLabel: "须前", primaryName: "橙花", secondarySpecs: "", brand: "HLS"),
+            SOTDShareGearRow(id: "after", category: .afterShave, slotLabel: "须后", primaryName: "须后水", secondarySpecs: "", brand: "TwoFace")
         ]
-        let densePayload = SOTDShareCardPayload(
-            entryID: "dense",
-            date: "2026-12-04",
-            intervalText: "间隔 3 天",
-            resultText: "BBS 婴儿肌",
+        let payload = makeSharePayload(rows: rows, note: "私人备注内容默认隐藏")
+        var options = SOTDShareCardOptions()
+        options.aspect = .xiaohongshu3x4
+
+        for photoSize in [CGSize(width: 1600, height: 900), CGSize(width: 900, height: 1200), CGSize(width: 1000, height: 1000)] {
+            let plan = SOTDShareCardLayoutPlanner.plan(payload: payload, photoPixelSize: photoSize, options: options)
+            XCTAssertEqual(plan.photoPlacement, .topBanner(width: 540, height: 400))
+            XCTAssertEqual(plan.canvasSize, CGSize(width: 540, height: 720))
+            XCTAssertEqual(plan.visibleGearRows, rows)
+            XCTAssertEqual(plan.degradationTier, .none)
+            XCTAssertNil(plan.displayedNote)
+            XCTAssertLessThanOrEqual(plan.measuredContentHeight, 720)
+        }
+
+        let narrow = SOTDShareSheet.previewSize(for: CGSize(width: 540, height: 720), in: CGSize(width: 420, height: 680))
+        XCTAssertEqual(narrow.width, 364, accuracy: 0.001)
+        XCTAssertEqual(narrow.height, 364 * 4 / 3, accuracy: 0.001)
+        let short = SOTDShareSheet.previewSize(for: CGSize(width: 540, height: 720), in: CGSize(width: 700, height: 500))
+        XCTAssertEqual(short.width, 333, accuracy: 0.001)
+        XCTAssertEqual(short.height, 444, accuracy: 0.001)
+
+        let sample = try makeCGImage(width: 800, height: 500)
+        for theme in SOTDShareTheme.allCases {
+            options.theme = theme
+            let rendered = try XCTUnwrap(SOTDShareCardRenderer.render(payload: payload, photoImage: sample, options: options))
+            XCTAssertEqual(rendered.pixelWidth, 1080)
+            XCTAssertEqual(rendered.pixelHeight, 1440)
+            XCTAssertFalse(rendered.pngData.isEmpty)
+        }
+
+        options.forceTextOnly = true
+        options.includeFreeNote = true
+        let textOnly = SOTDShareCardLayoutPlanner.plan(payload: payload, photoPixelSize: CGSize(width: 900, height: 1200), options: options)
+        XCTAssertEqual(textOnly.photoPlacement, .none)
+        XCTAssertEqual(textOnly.displayedNote, payload.freeNote)
+    }
+
+    func testDenseShareCardKeepsPhotoHeightAndCoreSpecsWhenFoldingGear() {
+        let rows = (1...14).map { index in
+            SOTDShareGearRow(id: "razor-\(index)", category: .razor, slotLabel: "剃须刀 \(index)",
+                             primaryName: "Polished Stainless Steel Limited Edition Long Handle Razor",
+                             secondarySpecs: "1.05 mm · 不锈钢", brand: "Wolfman")
+        }
+        let payload = makeSharePayload(rows: rows, note: String(repeating: "泡沫绵密顺滑，顺逆补衔接极佳。", count: 20))
+        let photoSize = CGSize(width: 900, height: 1200)
+        var options = SOTDShareCardOptions()
+        options.aspect = .xiaohongshu3x4
+        options.includeFreeNote = true
+
+        let fixedPlan = SOTDShareCardLayoutPlanner.plan(payload: payload, photoPixelSize: photoSize, options: options)
+        XCTAssertEqual(fixedPlan.photoPlacement, .topBanner(width: 540, height: 400))
+        XCTAssertEqual(fixedPlan.degradationTier, .foldOverflowGear)
+        XCTAssertGreaterThanOrEqual(fixedPlan.visibleGearRows.count, 6)
+        XCTAssertEqual(fixedPlan.visibleGearRows, Array(rows.prefix(fixedPlan.visibleGearRows.count)))
+        XCTAssertEqual(fixedPlan.visibleGearRows.count + fixedPlan.foldedGearCount, rows.count)
+        XCTAssertTrue(fixedPlan.noteWasTruncated)
+        XCTAssertLessThanOrEqual(fixedPlan.measuredContentHeight, 720)
+
+        options.aspect = .autoFit
+        let fullPlan = SOTDShareCardLayoutPlanner.plan(payload: payload, photoPixelSize: photoSize, options: options)
+        XCTAssertEqual(fullPlan.photoPlacement, .topBanner(width: 600, height: 800))
+        XCTAssertEqual(fullPlan.degradationTier, .none)
+        XCTAssertEqual(fullPlan.visibleGearRows, rows)
+        XCTAssertNil(fullPlan.nameLineLimit)
+        XCTAssertEqual(fullPlan.displayedNote, payload.freeNote)
+    }
+
+    private func makeSharePayload(rows: [SOTDShareGearRow], note: String) -> SOTDShareCardPayload {
+        SOTDShareCardPayload(
+            entryID: "gallery",
+            date: "2026-12-02",
+            intervalText: "隔日",
+            resultText: "BBS",
             resultIsBBS: true,
             irritationText: "无痛",
-            irritationLevel: .painless,
-            gearRows: denseRows,
-            prepSummary: "挖取 · 碗起 · 热敷 · 浴后 · 明矾",
-            passesSummary: "顺刮(5档) / 横刮(4档) / 逆刮(3档) / 补刀(2档)",
-            freeNote: String(repeating: "泡沫绵密顺滑，顺逆补衔接极佳，收尾非常清爽舒适。", count: 4)
+            gearRows: rows,
+            prepSummary: "脸起 · 浴后 · 明矾",
+            passesSummary: "顺刮 / 逆刮 / 补刀",
+            freeNote: note
         )
-
-        var denseXHSOpts = SOTDShareCardOptions()
-        denseXHSOpts.aspect = .xiaohongshu3x4
-        denseXHSOpts.includeFreeNote = true
-        let degradedPlan = SOTDShareCardLayoutPlanner.plan(
-            payload: densePayload,
-            photoPixelSize: CGSize(width: 1600, height: 1000),
-            options: denseXHSOpts
-        )
-        XCTAssertEqual(degradedPlan.canvasSize, CGSize(width: 540, height: 720))
-        XCTAssertEqual(degradedPlan.degradationTier, .foldOverflowGear)
-        XCTAssertFalse(degradedPlan.metrics.showSecondarySpecs)
-        XCTAssertGreaterThan(degradedPlan.foldedGearCount, 0)
-        XCTAssertEqual(degradedPlan.visibleGearRows.count + degradedPlan.foldedGearCount, denseRows.count)
-        XCTAssertLessThanOrEqual(degradedPlan.measuredContentHeight, 720)
-
-        // 切到「自动适配」画幅 -> 完整展开、零折叠、保留次要规格
-        var autoOpts = denseXHSOpts
-        autoOpts.aspect = .autoFit
-        let fullPlan = SOTDShareCardLayoutPlanner.plan(
-            payload: densePayload,
-            photoPixelSize: CGSize(width: 1600, height: 1000),
-            options: autoOpts
-        )
-        XCTAssertEqual(fullPlan.degradationTier, .none)
-        XCTAssertEqual(fullPlan.foldedGearCount, 0)
-        XCTAssertEqual(fullPlan.visibleGearRows.count, denseRows.count)
-        XCTAssertTrue(fullPlan.metrics.showSecondarySpecs)
-
-        // 真实 2× ImageRenderer 渲染验证 3:4 导出尺寸为 1080 × 1440 px
-        let sampleImg = try makeCGImage(width: 800, height: 500)
-        let rendered = try XCTUnwrap(SOTDShareCardRenderer.render(payload: shortPayload, photoImage: sampleImg, options: defaultOpts))
-        XCTAssertEqual(rendered.pixelWidth, 1080)
-        XCTAssertEqual(rendered.pixelHeight, 1440)
-        XCTAssertFalse(rendered.pngData.isEmpty)
     }
 
     // MARK: - 3. 今日配装同香匹配、泛香词防误命中、心愿单排除、锁定与单抽联动

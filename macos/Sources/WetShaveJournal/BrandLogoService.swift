@@ -1319,6 +1319,7 @@ struct BrandAvatarView: View {
     var maxWidth: CGFloat? = nil
     var category: GearCategory? = nil
     var alignment: Alignment = .center
+    var requestsMissingLogo: Bool = true
 
     private var effectiveMaxWidth: CGFloat {
         max(size, maxWidth ?? (size * 1.45))
@@ -1361,10 +1362,10 @@ struct BrandAvatarView: View {
             }
         }
         .onAppear {
-            cache.requestLogoIfNeeded(for: brand, category: category)
+            if requestsMissingLogo { cache.requestLogoIfNeeded(for: brand, category: category) }
         }
         .onChange(of: cache.cacheRevision) { _, _ in
-            cache.requestLogoIfNeeded(for: brand, category: category)
+            if requestsMissingLogo { cache.requestLogoIfNeeded(for: brand, category: category) }
         }
     }
 }

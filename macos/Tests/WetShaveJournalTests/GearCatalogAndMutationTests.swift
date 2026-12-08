@@ -11,6 +11,49 @@ final class GearCatalogAndMutationTests: XCTestCase {
         return (JournalStore(dataDirectoryURL: dir, loadUserPreferences: false), dir)
     }
 
+    func testMetadataFillProtectsExplicitNullAcrossAliasesAndPreservesManualFields() throws {
+        let key = "剃须皂|forest"
+        let alias = "剃须皂|forestold"
+        let base = GearOverride(brand: "Example", name: "Example Forest", model: "Forest", notes: "Main note", isManuallyConfirmed: true)
+        let legacy = GearOverride(brand: "Example", name: "Example Forest", model: "Forest",
+                                  soapBaseCleared: true, notes: "Alias note", isManuallyConfirmed: true)
+        let db = JournalDatabase(overrides: [key: base, alias: legacy], pending: [key])
+        let item = try XCTUnwrap(GearCatalogService.gearItems(for: .soap, in: db).first)
+        let target = try XCTUnwrap(GearMetadataTarget(item: item, in: db, requesting: [.soapBase, .scentNotes]))
+        XCTAssertEqual(target.fields, [.scentNotes])
+        func proposal(_ field: GearMetadataField, _ value: String) -> GearMetadataProposal {
+            GearMetadataProposal(item: item, field: field, value: value, original: value,
+                                 excerpt: nil, sourceURL: nil, unsupportedTerms: [])
+        }
+
+        let plan = GearMutationService.planMetadataFill(
+            [proposal(.soapBase, "Forest V2"), proposal(.scentNotes, "雪松、佛手柑")], in: db
+        )
+        XCTAssertEqual(plan.applied, 1)
+        XCTAssertEqual(plan.skipped, 1)
+        XCTAssertEqual(plan.database.overrides[key]?.scentNotes, "雪松、佛手柑")
+        XCTAssertEqual(plan.database.overrides[alias]?.scentNotes, "雪松、佛手柑")
+        XCTAssertNil(plan.database.overrides[key]?.soapBase)
+        XCTAssertEqual(plan.database.overrides[alias]?.soapBaseCleared, true)
+        XCTAssertEqual(plan.database.overrides[key]?.notes, "Main note")
+        XCTAssertEqual(plan.database.overrides[alias]?.notes, "Alias note")
+        XCTAssertEqual(plan.database.overrides[alias]?.isManuallyConfirmed, true)
+        XCTAssertEqual(plan.database.pending, db.pending)
+        XCTAssertEqual(plan.database.history.last?.overrides, db.overrides)
+
+        let retry = GearMutationService.planMetadataFill([proposal(.scentNotes, "广藿香")], in: plan.database)
+        XCTAssertEqual(retry.applied, 0)
+        XCTAssertEqual(retry.database.history.count, plan.database.history.count)
+        XCTAssertEqual(retry.database.overrides, plan.database.overrides)
+
+        var concurrentlyEdited = db
+        concurrentlyEdited.overrides[key]?.scentNotes = "香根草"
+        let stale = GearMutationService.planMetadataFill([proposal(.scentNotes, "雪松")], in: concurrentlyEdited)
+        XCTAssertEqual(stale.applied, 0)
+        XCTAssertEqual(stale.database.overrides[key]?.scentNotes, "香根草")
+        XCTAssertNil(stale.database.overrides[alias]?.scentNotes)
+    }
+
     func testMetadataCleanupAndExplicitClear() throws {
         let raw = GearOverride(brand: "Example", name: "Soap", soapBase: "  Base  ", scentNotes: "  Cedar\n")
         for category in GearCategory.allCases {

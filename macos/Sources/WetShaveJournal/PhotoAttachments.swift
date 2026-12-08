@@ -272,10 +272,16 @@ struct PhotoAttachments: Codable, Hashable {
         entries[to] = (entries[to] ?? PhotoSet()).merged(with: set)
     }
 
+    func activeEntryHashes(entryIDs: Set<String>) -> Set<String> {
+        Set(entries.filter { entryIDs.contains($0.key) }.values.flatMap(\.activeHashes))
+    }
+
+    var activeGearHashes: Set<String> {
+        Set(gearGroups.values.filter { $0.binding.state == .active }.flatMap { $0.photos.activeHashes })
+    }
+
     func activeHashes(entryIDs: Set<String>) -> Set<String> {
-        var hashes = Set(entries.filter { entryIDs.contains($0.key) }.values.flatMap(\.activeHashes))
-        for group in gearGroups.values where group.binding.state == .active { hashes.formUnion(group.photos.activeHashes) }
-        return hashes
+        activeEntryHashes(entryIDs: entryIDs).union(activeGearHashes)
     }
 
     func groupIDs(category: GearCategory, keys: [String]) -> [String] {

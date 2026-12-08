@@ -7,11 +7,11 @@ enum AppMetadata {
     static var version: String {
         (Bundle.main.object(forInfoDictionaryKey: "WSJReleaseVersion") as? String)
             ?? (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String)
-            ?? "1.5.0"
+            ?? "1.5.1"
     }
 
     static var build: String {
-        (Bundle.main.infoDictionary?["CFBundleVersion"] as? String) ?? "32"
+        (Bundle.main.infoDictionary?["CFBundleVersion"] as? String) ?? "34"
     }
 }
 
@@ -289,23 +289,6 @@ struct AINaturalSOTDResult: Hashable {
     var note: String?
 }
 
-struct AIPhotoSOTDResult: Hashable {
-    var razor: String?
-    var blade: String?
-    var brush: String?
-    var soap: String?
-    var bowl: String?
-    var preShave: String?
-    var afterShave: String?
-    var uncertainNote: String?
-
-    var recognizedFieldCount: Int {
-        [razor, blade, brush, soap, bowl, preShave, afterShave]
-            .compactMap { $0 }
-            .filter { !$0.isEmpty }
-            .count
-    }
-}
 
 struct AISetupRecommendation: Hashable {
     var selectedItems: [GearCategory: GearItem] = [:]
