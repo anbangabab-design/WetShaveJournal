@@ -19,6 +19,11 @@ struct GearEditorSheet: View {
     @State private var isPending: Bool = false
     @State private var soapBase = ""
     @State private var scentNotes = ""
+    @State private var productAttributes: GearProductAttributes = [:]
+    @State private var editedProductFields: Set<GearProductField> = []
+    @State private var ingredientText = ""
+    @State private var showLinkedSoapPicker = false
+    @State private var linkedSoapQuery = ""
     @State private var editedSoapBase = false
     @State private var editedScentNotes = false
     @State private var isSample: Bool = false
@@ -54,7 +59,7 @@ struct GearEditorSheet: View {
     @State private var itemToDelete: GearItem? = nil
     @State private var saveErrorMessage: String? = nil
     @State private var showAILogoFinder: Bool = false
-    @State private var metadataField: GearMetadataField?
+    @State private var showMetadataReview = false
 
     private var mergeCandidates: [GearItem] {
         guard let current = item else { return [] }
@@ -243,16 +248,7 @@ struct GearEditorSheet: View {
                                     .textFieldStyle(.roundedBorder)
                             }
 
-                            if category == .soap {
-                                metadataEditorField(.soapBase, text: Binding(
-                                    get: { soapBase }, set: { soapBase = $0; editedSoapBase = true }
-                                ))
-                            }
-                            if category.supportsSample {
-                                metadataEditorField(.scentNotes, text: Binding(
-                                    get: { scentNotes }, set: { scentNotes = $0; editedScentNotes = true }
-                                ))
-                            }
+                            productAttributeFields
                             if status == .wishlist {
                                 Button(category == .blade ? L10n.t("转为有库存", "Mark in stock") : L10n.t("转为在用", "Mark active")) {
                                     status = GearStatus.normalized(nil, for: category)
@@ -595,11 +591,17 @@ struct GearEditorSheet: View {
             )
             .environmentObject(store)
         }
-        .sheet(item: $metadataField) { field in
-            GearMetadataReviewSheet(targets: metadataTarget(for: field).map { [$0] } ?? []) {
+        .sheet(isPresented: $showMetadataReview) {
+            GearMetadataReviewSheet(targets: metadataTarget.map { [$0] } ?? []) {
                 guard let live = liveMetadataItem else { return }
                 if !editedSoapBase { soapBase = live.soapBase ?? "" }
                 if !editedScentNotes { scentNotes = live.scentNotes ?? "" }
+                for field in GearProductField.fields(for: live.category) where !editedProductFields.contains(field) {
+                    productAttributes[field.rawValue] = live.productAttributes?[field.rawValue]
+                }
+                if !editedProductFields.contains(.ingredients) {
+                    ingredientText = live.productValues(.ingredients).joined(separator: "、")
+                }
             }
             .environmentObject(store)
         }
@@ -654,30 +656,161 @@ struct GearEditorSheet: View {
         return store.gearItems(for: item.category).first { $0.id == item.id }
     }
 
-    private func metadataTarget(for field: GearMetadataField) -> GearMetadataTarget? {
+    private var metadataTarget: GearMetadataTarget? {
         guard !store.isReadOnlyProtected, let live = liveMetadataItem, category == live.category,
               brand.trimmingCharacters(in: .whitespacesAndNewlines) == live.brand,
               model.trimmingCharacters(in: .whitespacesAndNewlines) == live.model,
               fullName.trimmingCharacters(in: .whitespacesAndNewlines) == live.name,
               isSample == live.isSample else { return nil }
-        switch field {
-        case .soapBase: guard !editedSoapBase, soapBase.isEmpty else { return nil }
-        case .scentNotes: guard !editedScentNotes, scentNotes.isEmpty else { return nil }
+        let linkIsSaved = category != .afterShave ||
+            productAttributes[GearProductField.linkedSoap.rawValue]?.first == live.linkedSoapKey
+        let fields = GearMetadataField.allCases.filter { field in
+            switch field {
+            case .soapBase: !editedSoapBase
+            case .scentNotes: !editedScentNotes && linkIsSaved
+            case .scentFamilies: !editedProductFields.contains(.scentFamilies) && linkIsSaved
+            default: field.productField.map { !editedProductFields.contains($0) } ?? false
+            }
         }
-        return GearMetadataTarget(item: live, in: store.database, requesting: [field])
+        return GearMetadataTarget(item: live, in: store.database, requesting: Set(fields))
     }
 
-    private func metadataEditorField(_ field: GearMetadataField, text: Binding<String>) -> some View {
-        HStack(spacing: 8) {
-            TextField(field.label, text: text)
-            if item != nil {
-                Button {
-                    metadataField = field
-                } label: {
-                    Label(L10n.t("AI 补全", "AI Fill"), systemImage: "sparkles")
+    @ViewBuilder
+    private var productAttributeFields: some View {
+        switch category {
+        case .soap:
+            productPicker(.soapFormula)
+            TextField(L10n.t("皂基", "Soap Base"), text: Binding(
+                get: { soapBase }, set: { soapBase = $0; editedSoapBase = true }
+            ))
+        case .afterShave:
+            productPicker(.alcohol)
+        case .bowl:
+            productPicker(.bowlType)
+        case .preShave:
+            productPicker(.preShaveTexture)
+        default:
+            EmptyView()
+        }
+        if category.supportsSample {
+            scentFamilyPicker
+            TextField(L10n.t("具体香调", "Detailed Scent Notes"), text: Binding(
+                get: { scentNotes }, set: { scentNotes = $0; editedScentNotes = true }
+            ), axis: .vertical)
+            .lineLimit(1...4)
+        }
+        if category == .soap {
+            TextField(L10n.t("特色成分（用顿号分隔）", "Key ingredients (comma-separated)"), text: Binding(
+                get: { ingredientText }, set: { ingredientText = $0; editedProductFields.insert(.ingredients) }
+            ))
+        }
+        if category == .afterShave {
+            linkedSoapControls
+        }
+        if category.supportsSample, item != nil {
+            Button {
+                showMetadataReview = true
+            } label: {
+                Label(L10n.t("AI 补全缺失属性", "Fill Missing Attributes with AI"), systemImage: "sparkles")
+            }
+            .controlSize(.small)
+            .disabled(metadataTarget == nil)
+        }
+    }
+
+    private func setProductValues(_ values: [String], for field: GearProductField) {
+        productAttributes[field.rawValue] = field.normalized(values)
+        editedProductFields.insert(field)
+    }
+
+    private func productPicker(_ field: GearProductField) -> some View {
+        Picker(field.label, selection: Binding(
+            get: { productAttributes[field.rawValue]?.first ?? "" },
+            set: { setProductValues($0.isEmpty ? [] : [$0], for: field) }
+        )) {
+            Text(L10n.t("未设置", "Unspecified")).tag("")
+            ForEach(field.options, id: \.self) { Text(field.display($0)).tag($0) }
+        }
+    }
+
+    private var scentFamilyPicker: some View {
+        let field = GearProductField.scentFamilies
+        let selected = productAttributes[field.rawValue] ?? []
+        return HStack {
+            Text(field.label).foregroundStyle(.secondary)
+            Menu {
+                ForEach(field.options, id: \.self) { option in
+                    Toggle(field.display(option), isOn: Binding(
+                        get: { (productAttributes[field.rawValue] ?? []).contains(option) },
+                        set: { enabled in
+                            var values = productAttributes[field.rawValue] ?? []
+                            if enabled {
+                                if option == "无香" { values.removeAll() }
+                                else { values.removeAll { $0 == "无香" } }
+                                values.append(option)
+                            } else {
+                                values.removeAll { $0 == option }
+                            }
+                            setProductValues(values, for: field)
+                        }
+                    ))
+                    .disabled(selected.count >= 2 && !selected.contains(option) && option != "无香")
+                }
+            } label: {
+                Text(selected.isEmpty ? L10n.t("选择 1–2 项", "Choose 1–2") : selected.map(field.display).joined(separator: " · "))
+            }
+        }
+    }
+
+    private var linkedSoap: GearItem? {
+        GearCatalogService.linkedSoap(key: productAttributes[GearProductField.linkedSoap.rawValue]?.first,
+                                      in: store.gearItems(for: .soap))
+    }
+
+    private var linkedSoapControls: some View {
+        let field = GearProductField.linkedSoap
+        return VStack(alignment: .leading, spacing: 6) {
+            Button(linkedSoap?.canonicalDisplayName ?? field.label) {
+                linkedSoapQuery = ""
+                showLinkedSoapPicker = true
+            }
+            .popover(isPresented: $showLinkedSoapPicker) {
+                let soaps = GearCatalogService.searchCandidates(in: store.gearItems(for: .soap), query: linkedSoapQuery)
+                let sameBrand = soaps.filter { GearKnowledgeBase.normalizeKey($0.brand) == GearKnowledgeBase.normalizeKey(brand) }
+                let otherBrands = soaps.filter { GearKnowledgeBase.normalizeKey($0.brand) != GearKnowledgeBase.normalizeKey(brand) }
+                VStack(alignment: .leading, spacing: 10) {
+                    TextField(L10n.t("搜索剃须皂", "Search Soaps"), text: $linkedSoapQuery)
+                    ScrollView {
+                        LazyVStack(alignment: .leading, spacing: 8) {
+                            ForEach(sameBrand + otherBrands) { soap in
+                                Button(soap.canonicalDisplayName) {
+                                    setProductValues([soap.canonicalKey], for: field)
+                                    showLinkedSoapPicker = false
+                                }
+                                .buttonStyle(.plain)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                            }
+                        }
+                    }
+                    .frame(height: 200)
+                    if productAttributes[field.rawValue]?.isEmpty == false {
+                        Button(L10n.t("取消关联", "Unlink Soap")) {
+                            setProductValues([], for: field)
+                            showLinkedSoapPicker = false
+                        }
+                    }
+                }
+                .padding(12)
+                .frame(width: 300)
+            }
+            if let soap = linkedSoap {
+                Button(L10n.t("沿用同款皂香型/香调", "Copy Scent from Matching Soap")) {
+                    setProductValues(soap.productValues(.scentFamilies), for: .scentFamilies)
+                    scentNotes = soap.scentNotes ?? ""
+                    editedScentNotes = true
                 }
                 .controlSize(.small)
-                .disabled(metadataTarget(for: field) == nil)
+                .disabled(soap.productValues(.scentFamilies).isEmpty && soap.scentNotes == nil)
             }
         }
     }
@@ -714,6 +847,11 @@ struct GearEditorSheet: View {
         isPending = item.isPending
         soapBase = item.soapBase ?? ""
         scentNotes = item.scentNotes ?? ""
+        productAttributes = item.productAttributes ?? [:]
+        if item.category == .bowl, !item.productValues(.bowlType).isEmpty {
+            productAttributes[GearProductField.bowlType.rawValue] = item.productValues(.bowlType)
+        }
+        ingredientText = item.productValues(.ingredients).joined(separator: "、")
         isSample = item.isSample
         razorType = item.razorType ?? .de
         isAdjustable = item.isAdjustable
@@ -793,6 +931,10 @@ struct GearEditorSheet: View {
         let rawHandle = handleBrand.trimmingCharacters(in: .whitespacesAndNewlines)
         let cleanHandle: String? = (!rawHandle.isEmpty && rawHandle.lowercased() != cleanBrand.lowercased()) ? rawHandle : nil
 
+        var attributes = productAttributes
+        if category == .soap && (editedProductFields.contains(.ingredients) || !ingredientText.isEmpty) {
+            attributes[GearProductField.ingredients.rawValue] = GearProductField.ingredientList(ingredientText)
+        }
         let rawOverride = GearOverride(
             brand: cleanBrand,
             name: cleanFull,
@@ -800,7 +942,7 @@ struct GearEditorSheet: View {
             razorType: category == .razor ? razorType : nil,
             isAdjustable: category == .razor ? isAdjustable : nil,
             isSlant: category == .razor ? isSlant : nil,
-            material: category == .razor ? GearSanitizer.sanitizeMaterialStrict(material) : nil,
+            material: category == .razor ? GearSanitizer.sanitizeMaterialStrict(material) : item?.material,
             plateType: category == .razor ? plateType : nil,
             gapOrSpec: category == .razor && !gapOrSpec.trimmingCharacters(in: .whitespaces).isEmpty ? gapOrSpec.trimmingCharacters(in: .whitespaces) : nil,
             bladeType: category == .blade ? bladeType : nil,
@@ -812,6 +954,7 @@ struct GearEditorSheet: View {
             soapBaseCleared: editedSoapBase || item?.soapBaseCleared == true ? true : nil,
             scentNotes: scentNotes,
             scentNotesCleared: editedScentNotes || item?.scentNotesCleared == true ? true : nil,
+            productAttributes: attributes.isEmpty ? nil : attributes,
             knotSize: category == .brush && !knotSize.trimmingCharacters(in: .whitespaces).isEmpty ? knotSize.trimmingCharacters(in: .whitespaces) : nil,
             knotShape: category == .brush ? knotShape : nil,
             isSample: (category.supportsSample && isSample) ? true : nil,

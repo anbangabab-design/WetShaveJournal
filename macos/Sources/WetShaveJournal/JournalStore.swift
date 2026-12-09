@@ -31,26 +31,19 @@ final class JournalStore: ObservableObject {
         }
     }
 
-    private var isBootstrappingAIConfig: Bool = false
+    private var isBootstrappingAIConfig = false
     private let persistPreferences: Bool
+    private let aiKeyVault: AIKeyVault?
 
-    @Published var aiConfig: AIConfig = AIConfig() {
+    @Published var aiConfig = AIConfig() {
         didSet {
             guard !isBootstrappingAIConfig, persistPreferences else { return }
+            // Editing a key is session-only. Saving to Keychain requires the explicit per-origin button.
             aiConfig.saveNonSensitiveToUserDefaults()
-            if aiConfig.apiKey != oldValue.apiKey {
-                do {
-                    try aiConfig.saveAPIKeyToLocalStore()
-                    keychainWarningMessage = nil
-                } catch {
-                    keychainWarningMessage = error.localizedDescription
-                    showToast(error.localizedDescription, isLoading: false)
-                }
-            }
         }
     }
-
-    @Published var keychainWarningMessage: String? = nil
+    @Published var keychainWarningMessage: String?
+    @Published private(set) var hasLegacyAICredentials = false
     /// 解码失败只读保护
     @Published var isReadOnlyProtected: Bool = false
     @Published var loadErrorMessage: String? = nil
@@ -94,11 +87,13 @@ final class JournalStore: ObservableObject {
     init(
         dataDirectoryURL: URL = JournalRepository.defaultAppSupportDirectory(),
         photoCacheDirectoryURL: URL? = nil,
-        loadUserPreferences: Bool = true
+        loadUserPreferences: Bool = true,
+        aiKeyVault: AIKeyVault? = nil
     ) {
         self.repository = JournalRepository(dataDirectoryURL: dataDirectoryURL)
         self.photoStorage = PhotoStorageService(dataDirectory: dataDirectoryURL, cacheDirectory: photoCacheDirectoryURL)
         self.persistPreferences = loadUserPreferences
+        self.aiKeyVault = aiKeyVault ?? (loadUserPreferences ? .loginKeychain : nil)
 
         var migrationWarning: String? = nil
         if loadUserPreferences {
@@ -115,7 +110,9 @@ final class JournalStore: ObservableObject {
             }
 
             isBootstrappingAIConfig = true
-            let migrated = AIConfig.loadWithLocalSecretMigration()
+            self.hasLegacyAICredentials = LegacyAICredentials.exist()
+            let migrated = AIConfig.load(defaults: .standard, hasLegacyCredential: hasLegacyAICredentials,
+                                         read: { try self.aiKeyVault?.read($0) })
             self.aiConfig = migrated.config
             self.keychainWarningMessage = migrated.warning
             migrationWarning = migrated.warning
@@ -188,19 +185,59 @@ final class JournalStore: ObservableObject {
 
     // MARK: - 本机私有凭据存储与 Toast
 
-    func clearAIAPIKey() {
-        do {
-            try LocalSecretStore.delete()
-            UserDefaults.standard.removeObject(forKey: AIConfig.legacyAPIKeyDefaultsKey)
-            isBootstrappingAIConfig = true
+    func selectAIProvider(_ provider: AIProviderPreset) {
+        guard aiConfig.preset != provider else { return }
+        var next = aiConfig
+        next.select(provider)
+        aiConfig = next
+        loadAIKeyForEndpoint()
+    }
+
+    func setAIBaseURL(_ value: String) {
+        let previous = aiConfig.credentialOrigin
+        aiConfig.baseURL = value
+        if previous != aiConfig.credentialOrigin { keychainWarningMessage = nil }
+    }
+
+    func loadAIKeyForEndpoint() {
+        keychainWarningMessage = nil
+        guard let origin = aiConfig.credentialOrigin, let vault = aiKeyVault else { return }
+        do { aiConfig.apiKey = try vault.read(origin) ?? "" }
+        catch {
             aiConfig.apiKey = ""
-            isBootstrappingAIConfig = false
-            keychainWarningMessage = nil
-            showToast(L10n.t("已清除本机保存的 API Key", "Cleared saved API key"), isLoading: false)
-        } catch {
             keychainWarningMessage = error.localizedDescription
-            showToast(error.localizedDescription, isLoading: false)
         }
+    }
+
+    func saveAIKeyForEndpoint() {
+        guard let origin = aiConfig.credentialOrigin, let vault = aiKeyVault, !aiConfig.apiKey.isEmpty else { return }
+        do {
+            try vault.save(aiConfig.apiKey, origin)
+            keychainWarningMessage = nil
+            showToast(L10n.t("已存入钥匙串：\(origin.account)", "Saved in Keychain for \(origin.account)"), isLoading: false)
+        } catch {
+            keychainWarningMessage = L10n.t("仅本次会话可用。\(error.localizedDescription)",
+                                           "Session only. \(error.localizedDescription)")
+        }
+    }
+
+    func clearAIAPIKey() {
+        guard let origin = aiConfig.credentialOrigin else { return }
+        do {
+            try aiKeyVault?.remove(origin)
+            aiConfig.apiKey = ""
+            keychainWarningMessage = nil
+            showToast(L10n.t("已清除该服务的密钥", "Removed the key for this server"), isLoading: false)
+        } catch { keychainWarningMessage = error.localizedDescription }
+    }
+
+    func removeLegacyAICredentials() {
+        guard persistPreferences, hasLegacyAICredentials else { return }
+        do {
+            try LegacyAICredentials.remove()
+            hasLegacyAICredentials = false
+            keychainWarningMessage = nil
+        } catch { keychainWarningMessage = error.localizedDescription }
     }
 
     func showToast(_ message: String, isLoading: Bool = false) {
@@ -591,6 +628,34 @@ final class JournalStore: ObservableObject {
         gearPhotoSet(for: item).effectiveCover
     }
 
+    func attachPhotos(payloads: [PhotoImportPayload], toEntry entryID: String) async {
+        guard !payloads.isEmpty else {
+            showToast(L10n.t("未检测到可导入的图片文件", "No supported image files found in drop"))
+            return
+        }
+        let outcome = await PhotoInputHelper.preparePayloads(payloads, using: photoStorage, thumbPixels: nil)
+        guard !outcome.photos.isEmpty else {
+            showToast(L10n.t("无法读取所选图片文件", "Could not read the selected images"))
+            return
+        }
+        guard database.entries.contains(where: { $0.id == entryID }) else {
+            showToast(L10n.t("找不到这篇 SOTD 记录", "This SOTD entry could not be found"))
+            return
+        }
+
+        do {
+            let wrotePhotos = try persistStagedPhotos(outcome.photos.map { ($0.hash, $0.jpegData) })
+            let hashes = outcome.photos.map(\.hash)
+            guard case .success = attachPhotoHashes(hashes, toEntry: entryID) else { return }
+            if wrotePhotos { photoReloadToken &+= 1 }
+            if outcome.failedCount > 0 {
+                showToast(L10n.t("有 \(outcome.failedCount) 张照片读取失败", "Could not read \(outcome.failedCount) photo(s)"))
+            }
+        } catch {
+            showToast(error.localizedDescription)
+        }
+    }
+
     @discardableResult
     func attachPhotos(urls: [URL], toEntry entryID: String) -> Result<[String], Error> {
         guard !isReadOnlyProtected else {
@@ -706,8 +771,10 @@ final class JournalStore: ObservableObject {
         return executePlan(plan)
     }
 
-    func createQuickGear(category: GearCategory, name: String, brand: String? = nil) -> Result<GearOverride, Error> {
-        let (plan, created) = GearMutationService.planCreateQuickGear(category: category, name: name, brand: brand, in: database)
+    func createQuickGear(category: GearCategory, name: String, brand: String? = nil, bladeType: BladeType? = nil) -> Result<GearOverride, Error> {
+        let (plan, created) = GearMutationService.planCreateQuickGear(
+            category: category, name: name, brand: brand, bladeType: bladeType, in: database
+        )
         switch executePlan(plan) {
         case .success: return .success(created)
         case .failure(let err): return .failure(err)

@@ -54,6 +54,9 @@ struct GearCardView: View {
         if item.category.supportsSample && item.isSample {
             result.append(CompactPill(id: "sample", text: L10n.t("小样", "Sample"), tint: ShaveTheme.slate))
         }
+        if item.category == .afterShave, item.linkedSoapKey != nil {
+            result.append(CompactPill(id: "matching-soap", text: L10n.t("同款套装", "Matching Set"), tint: nil))
+        }
         let specs = GearSpecFormatter.specTags(for: item)
         for (idx, tag) in specs.prefix(4).enumerated() {
             result.append(CompactPill(id: "spec-\(idx)-\(tag)", text: tag, tint: nil))
@@ -83,6 +86,14 @@ struct GearCardView: View {
         specParts.append(contentsOf: GearSpecFormatter.specTags(for: item))
         if !specParts.isEmpty {
             lines.append(specParts.joined(separator: " · "))
+        }
+
+        if let notes = item.scentNotes, !notes.isEmpty {
+            lines.append("\(L10n.t("具体香调", "Detailed Scent Notes")) · \(notes)")
+        }
+        let ingredients = item.productValues(.ingredients)
+        if !ingredients.isEmpty {
+            lines.append("\(GearProductField.ingredients.label) · \(ingredients.joined(separator: "、"))")
         }
 
         var metaParts: [String] = [item.status.displayName]

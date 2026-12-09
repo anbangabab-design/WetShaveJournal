@@ -8,6 +8,7 @@ struct SettingsView: View {
     @Environment(\.colorScheme) private var scheme
 
     @State private var showAPIKey: Bool = false
+    @State private var confirmRemoveLegacyAIKey = false
     @State private var isTestingAI: Bool = false
     @State private var aiTestResult: (ok: Bool, message: String)? = nil
     @State private var showGearImport = false
@@ -89,15 +90,8 @@ struct SettingsView: View {
                             Picker("Preset", selection: Binding(
                                 get: { store.aiConfig.preset },
                                 set: { newPreset in
-                                    store.aiConfig.preset = newPreset
-                                    if newPreset != .custom {
-                                        store.aiConfig.baseURL = newPreset.defaultBaseURL
-                                        store.aiConfig.model = newPreset.defaultModel
-                                    }
-                                    store.aiConfig.enableWebSearch = newPreset.defaultWebSearch
-                                    store.aiConfig.enableGoogleSearch = (newPreset == .custom)
-                                        ? store.aiConfig.model.lowercased().contains("gemini")
-                                        : newPreset.defaultGoogleSearch
+                                    store.selectAIProvider(newPreset)
+                                    showAPIKey = false
                                     aiTestResult = nil
                                 }
                             )) {
@@ -116,7 +110,15 @@ struct SettingsView: View {
                                     .font(.system(size: 14.5))
                                     .foregroundStyle(.secondary)
                                     .frame(width: 118, alignment: .leading)
-                                TextField("https://api.deepseek.com/v1", text: $store.aiConfig.baseURL)
+                                TextField("https://api.deepseek.com/v1", text: Binding(
+                                    get: { store.aiConfig.baseURL },
+                                    set: { value in
+                                        let old = store.aiConfig.credentialOrigin
+                                        store.setAIBaseURL(value)
+                                        if old != store.aiConfig.credentialOrigin { showAPIKey = false }
+                                        aiTestResult = nil
+                                    }))
+                                    .onSubmit { store.loadAIKeyForEndpoint() }
                                     .textFieldStyle(.roundedBorder)
                                     .font(.system(size: 14, design: .monospaced))
                             }
@@ -198,6 +200,36 @@ struct SettingsView: View {
                                 }
                             }
 
+                            if let origin = store.aiConfig.credentialOrigin {
+                                Text(L10n.t("密钥仅用于 \(origin.account)。直接输入仅本次有效；保存后可在本机复用。",
+                                            "Key for \(origin.account) only. Typed keys are session-only until saved."))
+                                    .font(.callout).foregroundStyle(.secondary).textSelection(.enabled)
+                                HStack {
+                                    Button(L10n.t("保存到钥匙串", "Save to Keychain")) { store.saveAIKeyForEndpoint() }
+                                        .disabled(store.aiConfig.apiKey.isEmpty)
+                                    Button(L10n.t("读取此地址已存密钥", "Load Saved Key")) { store.loadAIKeyForEndpoint() }
+                                }.controlSize(.small)
+                            } else {
+                                Text(L10n.t("请先填写有效的服务地址（不含查询参数或片段）。", "Enter a valid server address without a query or fragment first."))
+                                    .font(.callout).foregroundStyle(.secondary)
+                            }
+                            if store.hasLegacyAICredentials {
+                                Button(L10n.t("清理旧版未绑定的凭据…", "Remove Unscoped Legacy Credentials…")) {
+                                    confirmRemoveLegacyAIKey = true
+                                }
+                                .controlSize(.small)
+                                .confirmationDialog(L10n.t("删除旧版未绑定的密钥？", "Delete the old unscoped key?"),
+                                                    isPresented: $confirmRemoveLegacyAIKey) {
+                                    Button(L10n.t("删除旧版凭据", "Delete Legacy Credentials"), role: .destructive) {
+                                        store.removeLegacyAICredentials()
+                                    }
+                                    Button(L10n.t("取消", "Cancel"), role: .cancel) {}
+                                } message: {
+                                    Text(L10n.t("确认已保留所需密钥。各服务地址的新钥匙串条目将保留。",
+                                                "Make sure you have the keys you need. Per-server Keychain items will be kept."))
+                                }
+                            }
+
                             if let kcWarning = store.keychainWarningMessage {
                                 Label(kcWarning, systemImage: "exclamationmark.triangle.fill")
                                     .font(.system(size: 13))
@@ -240,7 +272,7 @@ struct SettingsView: View {
                                     .foregroundStyle(res.ok ? ShaveTheme.forest : ShaveTheme.crimson)
                                     .lineLimit(2)
                             } else {
-                                Text(L10n.t("Key 加密存于本机私有文件（仅当前用户可读，绝不写入 journal.json、不随云盘同步）；不支持联网工具时自动回退普通请求", "Key is encrypted in a local user-private file (never in journal.json or cloud sync). Auto-falls back if web search tool is unsupported."))
+                                Text(L10n.t("密钥不写入日记、不随云盘同步。联网补全只在搜索可用时运行。", "Keys are not included in your journal or cloud sync. Research requires web search."))
                                     .font(.system(size: 13))
                                     .foregroundStyle(.tertiary)
                             }
@@ -359,19 +391,10 @@ struct SettingsView: View {
                             }
                             .buttonStyle(.bordered)
 
-                            Button {
-                                do {
-                                    try store.save(createBackup: true)
-                                    store.showToast(L10n.t("已创建并校验数据备份", "Verified backup created"), isLoading: false)
-                                } catch {
-                                    store.showToast(error.localizedDescription, isLoading: false)
-                                }
-                            } label: {
-                                Label(L10n.t("立即备份", "Backup Now"), systemImage: "externaldrive.badge.plus")
-                            }
-                            .buttonStyle(.bordered)
-                            .disabled(store.isReadOnlyProtected)
                         }
+
+                        JournalBackupControls()
+                            .environmentObject(store)
 
                         Divider()
                             .padding(.vertical, 2)
@@ -664,9 +687,10 @@ struct SettingsView: View {
     private func runConnectionTest() async {
         isTestingAI = true
         aiTestResult = nil
-        let res = await WebGearRecognizer.shared.testAIConnection(config: store.aiConfig)
+        let tested = store.aiConfig
+        let res = await WebGearRecognizer.shared.testAIConnection(config: tested)
         isTestingAI = false
-        aiTestResult = res
+        aiTestResult = tested == store.aiConfig ? res : nil
     }
 
     private func exportCSV() {

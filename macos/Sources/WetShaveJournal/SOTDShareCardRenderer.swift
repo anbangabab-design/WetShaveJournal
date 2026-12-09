@@ -86,23 +86,48 @@ enum SOTDShareTheme: String, CaseIterable, Identifiable, Hashable {
     }
 }
 
-enum SOTDShareAspect: String, CaseIterable, Identifiable, Hashable {
-    case autoFit
-    case xiaohongshu3x4
+enum SOTDShareLanguage: String, CaseIterable, Identifiable {
+    case chinese, english
 
-    var id: String { rawValue }
+    var id: Self { self }
+    var label: String { self == .chinese ? "中文" : "English" }
 
-    var displayName: String {
-        switch self {
-        case .autoFit: return L10n.t("自动适配", "Auto Fit")
-        case .xiaohongshu3x4: return L10n.t("小红书 3:4", "3:4 Vertical")
+    func gearLabel(_ category: GearCategory) -> String {
+        guard self == .english else { return category.rawValue }
+        switch category {
+        case .razor: return "Razor"
+        case .blade: return "Blade"
+        case .brush: return "Brush"
+        case .soap: return "Soap"
+        case .preShave: return "Pre-Shave"
+        case .afterShave: return "Aftershave"
+        case .bowl: return "Bowl"
+        }
+    }
+
+    func passLabel(_ pass: ShavePassType) -> String {
+        guard self == .english else { return pass.rawValue }
+        switch pass {
+        case .wtg: return "WTG"
+        case .xtg: return "XTG"
+        case .atg: return "ATG"
+        case .pickup: return "Touch-up"
+        }
+    }
+
+    func irritationLabel(_ irritation: IrritationLevel) -> String {
+        guard self == .english else { return irritation.rawValue }
+        switch irritation {
+        case .painless: return "Painless"
+        case .mild: return "Mild"
+        case .stinging: return "Stinging"
         }
     }
 }
 
 struct SOTDShareCardOptions: Hashable {
     var theme: SOTDShareTheme = .lightPaper
-    var aspect: SOTDShareAspect = .autoFit
+    var language: SOTDShareLanguage = .chinese
     /// 统一隐私默认：隐藏个人自由备注，勾选后实时反映
     var includeFreeNote: Bool = false
     /// 可选显示刮剃间隔
@@ -120,7 +145,7 @@ struct SOTDShareGearRow: Identifiable, Equatable, Hashable {
     var brand: String = ""
 
     var caption: String {
-        brand.isEmpty ? slotLabel : "\(slotLabel) · \(L10n.brandDisplay(brand))"
+        brand.isEmpty ? slotLabel : "\(slotLabel) · \(brand)"
     }
 }
 
@@ -141,8 +166,8 @@ struct SOTDShareCardPayload: Equatable {
     }
 
     @MainActor
-    static func make(from entry: JournalEntry, store: JournalStore) -> SOTDShareCardPayload {
-        let isEn = L10n.isEnglish
+    static func make(from entry: JournalEntry, store: JournalStore, language: SOTDShareLanguage = .chinese) -> SOTDShareCardPayload {
+        let isEn = language == .english
         let proc = store.parsedProcess(for: entry)
         let interval = store.statisticsSnapshot.intervalByEntryID[entry.id]?.label(isEnglish: isEn)
 
@@ -161,7 +186,7 @@ struct SOTDShareCardPayload: Equatable {
             case .razor:
                 if let gap = GearSpecFormatter.shortSpecTag(ov.gapOrSpec) { extras.append(gap) }
                 if let material = ov.material?.trimmingCharacters(in: .whitespacesAndNewlines), !material.isEmpty {
-                    extras.append(L10n.materialDisplay(material))
+                    extras.append(L10n.materialDisplay(material, isEnglish: isEn))
                 }
             case .blade:
                 let parsed = GearKnowledgeBase.parseBladeUsage(raw)
@@ -172,7 +197,7 @@ struct SOTDShareCardPayload: Equatable {
                 break
             }
 
-            let baseLabel = category.singularName
+            let baseLabel = language.gearLabel(category)
             let slotLabel = total > 1 ? "\(baseLabel) \(idx + 1)" : baseLabel
             return SOTDShareGearRow(
                 id: "\(category.rawValue)-\(idx)",
@@ -200,24 +225,24 @@ struct SOTDShareCardPayload: Equatable {
         if !entry.afterShave.isEmpty && entry.afterShave != "无" { rows.append(makeRow(category: .afterShave, raw: entry.afterShave, idx: 0, total: 1)) }
 
         var prepParts: [String] = []
-        if !entry.loadingMethod.isEmpty { prepParts.append(L10n.loadingDisplay(entry.loadingMethod)) }
-        if !entry.pureLatheringMethod.isEmpty { prepParts.append(L10n.latheringDisplay(entry.pureLatheringMethod)) }
-        if entry.hotTowel { prepParts.append(L10n.t("热敷", "Hot Towel")) }
-        if entry.afterShower.hasPrefix("是") { prepParts.append(L10n.t("浴后", "Post-Shower")) }
-        if entry.alum.hasPrefix("是") { prepParts.append(L10n.t("明矾", "Alum")) }
+        if !entry.loadingMethod.isEmpty { prepParts.append(L10n.loadingDisplay(entry.loadingMethod, isEnglish: isEn)) }
+        if !entry.pureLatheringMethod.isEmpty { prepParts.append(L10n.latheringDisplay(entry.pureLatheringMethod, isEnglish: isEn)) }
+        if entry.hotTowel { prepParts.append(isEn ? "Hot Towel" : "热敷") }
+        if entry.afterShower.hasPrefix("是") { prepParts.append(isEn ? "Post-shower" : "浴后") }
+        if entry.alum.hasPrefix("是") { prepParts.append(isEn ? "Alum" : "明矾") }
 
         let passesStr = proc.passes.map { step in
-            if step.setting.isEmpty { return step.pass.displayName }
-            return isEn ? "\(step.pass.displayName) (#\(step.setting))" : "\(step.pass.displayName)(\(step.setting)档)"
+            if step.setting.isEmpty { return language.passLabel(step.pass) }
+            return isEn ? "\(language.passLabel(step.pass)) (#\(step.setting))" : "\(language.passLabel(step.pass))(\(step.setting)档)"
         }.joined(separator: isEn ? " · " : " / ")
 
         return SOTDShareCardPayload(
             entryID: entry.id,
             date: entry.date,
             intervalText: interval,
-            resultText: proc.result?.displayName,
+            resultText: proc.result?.rawValue,
             resultIsBBS: proc.result == .bbs,
-            irritationText: proc.irritation?.displayName,
+            irritationText: proc.irritation.map(language.irritationLabel),
             gearRows: rows,
             prepSummary: prepParts.joined(separator: " · "),
             passesSummary: passesStr,
@@ -226,32 +251,18 @@ struct SOTDShareCardPayload: Equatable {
     }
 }
 
-// MARK: - 画廊布局与固定画幅适配
+// MARK: - 自适应画廊布局
 
 enum SOTDSharePhotoPlacement: Equatable {
     case none
     case topBanner(width: CGFloat, height: CGFloat)
 }
 
-enum SOTDShareDegradationTier: Equatable {
-    case none
-    case compactNames
-    case shortenNote
-    case foldOverflowGear
-}
-
 struct SOTDShareLayoutPlan: Equatable {
-    static let xiaohongshuCanvasSize = CGSize(width: 540, height: 720)
-
     let canvasSize: CGSize
     let photoPlacement: SOTDSharePhotoPlacement
     let visibleGearRows: [SOTDShareGearRow]
-    let foldedGearCount: Int
     let displayedNote: String?
-    let noteWasTruncated: Bool
-    let degradationTier: SOTDShareDegradationTier
-    let nameLineLimit: Int?
-    let measuredContentHeight: CGFloat
 }
 
 enum SOTDShareGalleryLayout {
@@ -273,9 +284,7 @@ enum SOTDShareGalleryLayout {
     static let wordmarkWidth: CGFloat = 140
     static let footerGap: CGFloat = 12
     static let noteInset: CGFloat = 8
-    static let overflowHeight: CGFloat = 17
     static let emptyGearHeight: CGFloat = 24
-    static let fixedPhotoHeight: CGFloat = 400
 
     static func columnWidth(for canvasWidth: CGFloat) -> CGFloat {
         (canvasWidth - horizontalInset * 2 - columnGap) / 2
@@ -290,76 +299,27 @@ enum SOTDShareCardLayoutPlanner {
         photoPixelSize: CGSize?,
         options: SOTDShareCardOptions
     ) -> SOTDShareLayoutPlan {
-        let fixed = options.aspect == .xiaohongshu3x4
-        let fixedSize = SOTDShareLayoutPlan.xiaohongshuCanvasSize
         let photoSize = options.forceTextOnly ? nil : photoPixelSize
         let ratio = photoSize.flatMap { size in
             size.width > 0 && size.height > 0 ? size.height / size.width : nil
         }
-        let width: CGFloat = fixed ? fixedSize.width : (ratio == nil ? 560 : 600)
-        let photoHeight = ratio.map { fixed ? Layout.fixedPhotoHeight : ceil(width * min(1.4, max(0.45, $0))) } ?? 0
+        let width: CGFloat = ratio == nil ? 560 : 600
+        let photoHeight = ratio.map { ceil(width * min(1.4, max(0.45, $0))) } ?? 0
         let placement: SOTDSharePhotoPlacement = photoHeight > 0 ? .topBanner(width: width, height: photoHeight) : .none
-        let requestedNote = options.includeFreeNote && !payload.freeNote.isEmpty ? payload.freeNote : nil
-
-        func candidate(
-            count: Int = payload.gearRows.count,
-            note: String?,
-            nameLineLimit: Int?,
-            tier: SOTDShareDegradationTier
-        ) -> SOTDShareLayoutPlan {
-            let rows = Array(payload.gearRows.prefix(count))
-            let folded = payload.gearRows.count - rows.count
-            let contentHeight = photoHeight + measureContent(
-                canvasWidth: width, metaLine: payload.metaLine, rows: rows,
-                hasFoldedRows: folded > 0, note: note, nameLineLimit: nameLineLimit
-            )
-            return SOTDShareLayoutPlan(
-                canvasSize: fixed ? fixedSize : CGSize(width: width, height: max(280, ceil(contentHeight))),
-                photoPlacement: placement,
-                visibleGearRows: rows,
-                foldedGearCount: folded,
-                displayedNote: note,
-                noteWasTruncated: note != requestedNote,
-                degradationTier: tier,
-                nameLineLimit: nameLineLimit,
-                measuredContentHeight: contentHeight
-            )
-        }
-
-        let normal = candidate(note: requestedNote, nameLineLimit: fixed ? 2 : nil, tier: .none)
-        guard fixed, normal.measuredContentHeight > fixedSize.height else { return normal }
-
-        let compact = candidate(note: requestedNote, nameLineLimit: 1, tier: .compactNames)
-        if compact.measuredContentHeight <= fixedSize.height { return compact }
-
-        let compactNote = requestedNote.map { note in
-            let oneLine = note.split(whereSeparator: \.isWhitespace).joined(separator: " ")
-            return oneLine.count > 54 ? String(oneLine.prefix(53)) + "…" : oneLine
-        }
-        if compactNote != requestedNote {
-            let shortened = candidate(note: compactNote, nameLineLimit: 1, tier: .shortenNote)
-            if shortened.measuredContentHeight <= fixedSize.height { return shortened }
-        }
-
-        if compactNote != nil {
-            let noNote = candidate(note: nil, nameLineLimit: 1, tier: .shortenNote)
-            if noNote.measuredContentHeight <= fixedSize.height { return noNote }
-        }
-
-        for count in (0..<payload.gearRows.count).reversed() {
-            let folded = candidate(count: count, note: nil, nameLineLimit: 1, tier: .foldOverflowGear)
-            if folded.measuredContentHeight <= fixedSize.height { return folded }
-        }
-        return candidate(count: 0, note: nil, nameLineLimit: 1, tier: .foldOverflowGear)
+        let note = options.includeFreeNote && !payload.freeNote.isEmpty ? payload.freeNote : nil
+        let contentHeight = photoHeight + measureContent(canvasWidth: width, metaLine: payload.metaLine,
+                                                        rows: payload.gearRows, note: note)
+        return SOTDShareLayoutPlan(
+            canvasSize: CGSize(width: width, height: max(280, ceil(contentHeight))),
+            photoPlacement: placement, visibleGearRows: payload.gearRows, displayedNote: note
+        )
     }
 
     private static func measureContent(
         canvasWidth: CGFloat,
         metaLine: String,
         rows: [SOTDShareGearRow],
-        hasFoldedRows: Bool,
-        note: String?,
-        nameLineLimit: Int?
+        note: String?
     ) -> CGFloat {
         let columnWidth = Layout.columnWidth(for: canvasWidth)
         let textWidth = columnWidth - Layout.logoWidth - Layout.logoGap
@@ -368,11 +328,11 @@ enum SOTDShareCardLayoutPlanner {
             let band = rows[start..<min(start + 2, rows.count)]
             let tallest = band.map { row in
                 let nameHeight = measureText(row.primaryName, size: Layout.nameSize, weight: .semibold,
-                                             width: textWidth, lineLimit: nameLineLimit)
+                                             width: textWidth)
                 let caption = lineHeight(size: Layout.captionSize, weight: .semibold)
                 let specs = row.secondarySpecs.isEmpty ? 0 : Layout.gearTextGap + measureText(
                     row.secondarySpecs, size: Layout.specSize, weight: .regular,
-                    width: textWidth, lineLimit: nameLineLimit == nil ? nil : 1
+                    width: textWidth
                 )
                 return max(Layout.logoHeight, caption + Layout.gearTextGap + nameHeight + specs)
             }.max() ?? 0
@@ -381,8 +341,7 @@ enum SOTDShareCardLayoutPlanner {
 
         let contentWidth = canvasWidth - Layout.horizontalInset * 2
         let metaHeight = measureText(metaLine, size: Layout.footerSize, weight: .medium,
-                                     width: contentWidth - Layout.wordmarkWidth - Layout.footerGap,
-                                     lineLimit: nameLineLimit == nil ? nil : 2)
+                                     width: contentWidth - Layout.wordmarkWidth - Layout.footerGap)
         let footerHeight = max(metaHeight, lineHeight(size: 10, weight: .semibold))
         let noteHeight = note.map {
             Layout.sectionGap + Layout.noteInset * 2
@@ -390,8 +349,7 @@ enum SOTDShareCardLayoutPlanner {
         } ?? 0
 
         return Layout.topInset + Layout.headerHeight + Layout.sectionGap + 1 + Layout.sectionGap
-            + (rows.isEmpty && !hasFoldedRows ? Layout.emptyGearHeight : gridHeight)
-            + (hasFoldedRows ? Layout.overflowHeight : 0) + noteHeight
+            + (rows.isEmpty ? Layout.emptyGearHeight : gridHeight) + noteHeight
             + Layout.sectionGap + 1 + Layout.sectionGap + footerHeight + Layout.bottomInset
     }
 
@@ -401,7 +359,7 @@ enum SOTDShareCardLayoutPlanner {
     }
 
     private static func measureText(
-        _ text: String, size: CGFloat, weight: NSFont.Weight, width: CGFloat, lineLimit: Int? = nil
+        _ text: String, size: CGFloat, weight: NSFont.Weight, width: CGFloat
     ) -> CGFloat {
         guard !text.isEmpty else { return 0 }
         let font = NSFont.systemFont(ofSize: size, weight: weight)
@@ -410,8 +368,7 @@ enum SOTDShareCardLayoutPlanner {
             options: [.usesLineFragmentOrigin, .usesFontLeading],
             attributes: [.font: font]
         )
-        let measured = max(lineHeight(size: size, weight: weight), ceil(rect.height) + 2)
-        return lineLimit.map { min(measured, lineHeight(size: size, weight: weight) * CGFloat($0)) } ?? measured
+        return max(lineHeight(size: size, weight: weight), ceil(rect.height) + 2)
     }
 }
 
@@ -509,7 +466,7 @@ struct SOTDShareCardView: View {
                         .fontWeight(.semibold)
                         .padding(.horizontal, 8)
                         .padding(.vertical, 3)
-                        .background(payload.resultIsBBS ? ShaveTheme.forest : subtleFill, in: Capsule())
+                        .background(payload.resultIsBBS ? ShaveTheme.forestSeal : subtleFill, in: Capsule())
                         .foregroundStyle(payload.resultIsBBS ? Color.white : primaryInk)
                 }
                 let details = [payload.irritationText, options.includeShaveInterval ? payload.intervalText : nil]
@@ -554,15 +511,9 @@ struct SOTDShareCardView: View {
     private var gearGrid: some View {
         let rows = plan.visibleGearRows
         let columnWidth = Layout.columnWidth(for: plan.canvasSize.width)
-        let bandCount = (rows.count + 1) / 2
-        let freeHeight = max(0, plan.canvasSize.height - plan.measuredContentHeight)
-        let bandInset = plan.nameLineLimit != nil && bandCount > 1
-            ? min(10, freeHeight / CGFloat(bandCount * 2))
-            : 0
-
         return VStack(alignment: .leading, spacing: 0) {
-            if rows.isEmpty && plan.foldedGearCount == 0 {
-                Text(L10n.t("未记录装备", "No gear recorded"))
+            if rows.isEmpty {
+                Text(options.language == .english ? "No gear recorded" : "未记录装备")
                     .font(.system(size: Layout.nameSize))
                     .foregroundStyle(secondaryInk)
                     .frame(height: Layout.emptyGearHeight)
@@ -575,16 +526,9 @@ struct SOTDShareCardView: View {
                             gearCell(row, width: columnWidth)
                         }
                     }
-                    .padding(.vertical, bandInset)
                 }
             }
 
-            if plan.foldedGearCount > 0 {
-                Text(L10n.t("另有 \(plan.foldedGearCount) 项装备", "+\(plan.foldedGearCount) more gear items"))
-                    .font(.system(size: Layout.footerSize, weight: .medium))
-                    .foregroundStyle(secondaryInk)
-                    .frame(height: Layout.overflowHeight, alignment: .bottomLeading)
-            }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
@@ -612,13 +556,11 @@ struct SOTDShareCardView: View {
                 Text(row.primaryName)
                     .font(.system(size: Layout.nameSize, weight: .semibold))
                     .foregroundStyle(primaryInk)
-                    .lineLimit(plan.nameLineLimit)
                     .fixedSize(horizontal: false, vertical: true)
                 if !row.secondarySpecs.isEmpty {
                     Text(row.secondarySpecs)
                         .font(.system(size: Layout.specSize))
                         .foregroundStyle(secondaryInk)
-                        .lineLimit(plan.nameLineLimit == nil ? nil : 1)
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
@@ -631,7 +573,6 @@ struct SOTDShareCardView: View {
         HStack(alignment: .firstTextBaseline, spacing: Layout.footerGap) {
             Text(payload.metaLine)
                 .font(.system(size: Layout.footerSize, weight: .medium))
-                .lineLimit(plan.nameLineLimit == nil ? nil : 2)
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
 

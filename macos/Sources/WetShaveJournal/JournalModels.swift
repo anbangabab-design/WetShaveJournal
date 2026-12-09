@@ -358,11 +358,37 @@ struct JournalEntry: Codable, Identifiable, Hashable {
     }
 }
 
+enum JournalFormatError: LocalizedError {
+    case newerSchemaVersion(Int)
+    case invalidEntryID(row: Int)
+    case duplicateEntryID(row: Int)
+    case invalidEntryDeletion
+    case invalidGearDeletion
+
+    var errorDescription: String? {
+        switch self {
+        case .newerSchemaVersion(let version):
+            return L10n.t(
+                "日记格式 v\(version) 需要更新版本的应用。原文件已保留。",
+                "Journal format v\(version) requires a newer version of the app. The original file was preserved."
+            )
+        case .invalidEntryID(let row):
+            return L10n.t("日记列表第 \(row) 条缺少有效 ID。", "Journal entry \(row) has an empty ID.")
+        case .duplicateEntryID(let row):
+            return L10n.t("日记列表第 \(row) 条的 ID 重复。", "Journal entry \(row) has a duplicate ID.")
+        case .invalidEntryDeletion:
+            return L10n.t("日记删除记录的 ID 或时间格式有误。", "A journal deletion has an invalid ID or timestamp.")
+        case .invalidGearDeletion:
+            return L10n.t("器材删除记录的键或时间格式有误。", "A gear deletion has an invalid key or timestamp.")
+        }
+    }
+}
+
 struct JournalDatabase: Codable {
     static let currentSchemaVersion = 2
     static let knownTopLevelKeys: Set<String> = [
         "schemaVersion", "entries", "duplicates", "skipped", "lastSync",
-        "overrides", "pending", "history", "deletedSourceIDs", "deletedEntryIds", "photoAttachments"
+        "overrides", "pending", "history", "deletedSourceIDs", "deletedEntryIds", "deletedGearKeys", "photoAttachments"
     ]
 
     /// 可选 schema 版本号（旧版 journal.json 缺省时视为 v1，向后兼容 S10）
@@ -379,6 +405,8 @@ struct JournalDatabase: Codable {
     var deletedSourceIDs: [String]?
     /// 云盘双端同步删除墓碑（entryId -> ISO8601 UTC 删除时间），避免一端删除的日记被另一端复活
     var deletedEntryIds: [String: String]?
+    /// Gear override key → deletion revision (ISO-8601). Retained after newer intentional recreation.
+    var deletedGearKeys: [String: String]?
 
     init(
         schemaVersion: Int? = JournalDatabase.currentSchemaVersion,
@@ -390,7 +418,8 @@ struct JournalDatabase: Codable {
         pending: [String] = [],
         history: [GearHistorySnapshot] = [],
         deletedSourceIDs: [String]? = nil,
-        deletedEntryIds: [String: String]? = nil
+        deletedEntryIds: [String: String]? = nil,
+        deletedGearKeys: [String: String]? = nil
     ) {
         self.schemaVersion = schemaVersion
         self.entries = entries
@@ -402,20 +431,33 @@ struct JournalDatabase: Codable {
         self.history = history
         self.deletedSourceIDs = deletedSourceIDs
         self.deletedEntryIds = deletedEntryIds
+        self.deletedGearKeys = deletedGearKeys
     }
 
     enum CodingKeys: String, CodingKey {
-        case photoAttachments, schemaVersion, entries, duplicates, skipped, lastSync, overrides, pending, history, deletedSourceIDs, deletedEntryIds
+        case photoAttachments, schemaVersion, entries, duplicates, skipped, lastSync, overrides, pending, history, deletedSourceIDs, deletedEntryIds, deletedGearKeys
     }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
+        schemaVersion = try c.decodeIfPresent(Int.self, forKey: .schemaVersion)
+        if let schemaVersion, schemaVersion > Self.currentSchemaVersion {
+            throw JournalFormatError.newerSchemaVersion(schemaVersion)
+        }
         photoAttachments = try c.decodeIfPresent(PhotoAttachments.self, forKey: .photoAttachments)
         if let photos = photoAttachments, photos.version != 1 {
             throw DecodingError.dataCorruptedError(forKey: .photoAttachments, in: c, debugDescription: "Unsupported photoAttachments version")
         }
-        schemaVersion = try c.decodeIfPresent(Int.self, forKey: .schemaVersion)
-        entries = try c.decodeIfPresent([JournalEntry].self, forKey: .entries) ?? []
+        entries = try c.decode([JournalEntry].self, forKey: .entries)
+        var seenEntryIDs = Set<String>()
+        for (index, entry) in entries.enumerated() {
+            guard !entry.id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                throw JournalFormatError.invalidEntryID(row: index + 1)
+            }
+            guard seenEntryIDs.insert(entry.id).inserted else {
+                throw JournalFormatError.duplicateEntryID(row: index + 1)
+            }
+        }
         duplicates = try c.decodeIfPresent(Int.self, forKey: .duplicates) ?? 0
         skipped = try c.decodeIfPresent(Int.self, forKey: .skipped) ?? 0
         lastSync = try c.decodeIfPresent(Double.self, forKey: .lastSync) ?? Date().timeIntervalSinceReferenceDate
@@ -424,6 +466,15 @@ struct JournalDatabase: Codable {
         history = try c.decodeIfPresent([GearHistorySnapshot].self, forKey: .history) ?? []
         deletedSourceIDs = try c.decodeIfPresent([String].self, forKey: .deletedSourceIDs)
         deletedEntryIds = try c.decodeIfPresent([String: String].self, forKey: .deletedEntryIds)
+        deletedGearKeys = try c.decodeIfPresent([String: String].self, forKey: .deletedGearKeys)
+        func invalidDeletion(in revisions: [String: String]?) -> Bool {
+            revisions?.contains(where: {
+                $0.key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
+                SyncTimestamp.parseISO8601EpochMillis($0.value) == nil
+            }) == true
+        }
+        if invalidDeletion(in: deletedEntryIds) { throw JournalFormatError.invalidEntryDeletion }
+        if invalidDeletion(in: deletedGearKeys) { throw JournalFormatError.invalidGearDeletion }
     }
 
     func encode(to encoder: Encoder) throws {
@@ -442,6 +493,9 @@ struct JournalDatabase: Codable {
         }
         if let deletedMap = deletedEntryIds, !deletedMap.isEmpty {
             try c.encode(deletedMap, forKey: .deletedEntryIds)
+        }
+        if let deletedGearKeys, !deletedGearKeys.isEmpty {
+            try c.encode(deletedGearKeys, forKey: .deletedGearKeys)
         }
     }
 }

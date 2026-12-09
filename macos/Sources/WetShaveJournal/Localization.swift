@@ -45,6 +45,10 @@ enum L10n {
     }
 
     static func materialDisplay(_ raw: String) -> String {
+        materialDisplay(raw, isEnglish: isEnglish)
+    }
+
+    static func materialDisplay(_ raw: String, isEnglish: Bool) -> String {
         guard isEnglish else { return raw }
         switch raw {
         case "不锈钢": return "Stainless Steel"
@@ -64,19 +68,27 @@ enum L10n {
     }
 
     static func latheringDisplay(_ raw: String) -> String {
+        latheringDisplay(raw, isEnglish: isEnglish)
+    }
+
+    static func latheringDisplay(_ raw: String, isEnglish: Bool) -> String {
         switch raw {
-        case "碗起": return t("碗起", "Bowl Lather")
-        case "脸起": return t("脸起", "Face Lather")
-        case "手起": return t("手起", "Hand Lather")
+        case "碗起": return isEnglish ? "Bowl Lather" : "碗起"
+        case "脸起": return isEnglish ? "Face Lather" : "脸起"
+        case "手起": return isEnglish ? "Hand Lather" : "手起"
         default: return raw
         }
     }
 
     static func loadingDisplay(_ raw: String) -> String {
+        loadingDisplay(raw, isEnglish: isEnglish)
+    }
+
+    static func loadingDisplay(_ raw: String, isEnglish: Bool) -> String {
         switch raw {
-        case "挖取": return t("挖取", "Scoop")
-        case "刷取": return t("刷取", "Brush Load")
-        case "涂抹", "涂取": return t("涂抹", "Apply")
+        case "挖取": return isEnglish ? "Scoop" : "挖取"
+        case "刷取": return isEnglish ? "Brush Load" : "刷取"
+        case "涂抹", "涂取": return isEnglish ? "Apply" : "涂抹"
         default: return raw
         }
     }

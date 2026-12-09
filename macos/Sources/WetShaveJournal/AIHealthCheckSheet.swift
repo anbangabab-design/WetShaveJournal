@@ -492,7 +492,7 @@ struct AIHealthCheckSheet: View {
         skippedCount = max(session.skippedCount, details.filter { $0.kind != .undetermined }.count)
         unknownOrDuplicateIDCount = session.unknownOrDuplicateIDCount
         retryRound = session.retryRound
-        updates = session.updates
+        updates = session.updatesForReview
         merges = session.merges
         undeterminedItems = session.undeterminedItems
         failedItems = session.failedItems

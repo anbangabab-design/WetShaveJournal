@@ -52,8 +52,8 @@ struct GearMetadataReviewSheet: View {
                 } else {
                     ScrollView {
                         LazyVStack(alignment: .leading, spacing: 14) {
-                            group(review.proposals.filter(\.hasCitation), cited: true)
-                            group(review.proposals.filter { !$0.hasCitation }, cited: false)
+                            group(review.proposals.filter(\.highConfidence), cited: true)
+                            group(review.proposals.filter { !$0.highConfidence }, cited: false)
                         }
                         .padding(.trailing, 8)
                     }
@@ -83,7 +83,7 @@ struct GearMetadataReviewSheet: View {
             SectionCard {
                 VStack(alignment: .leading, spacing: 10) {
                     HStack {
-                        Text(cited ? L10n.t("附带网页引用", "With Web Citations") : L10n.t("无引用建议", "Suggestions Without Citations"))
+                        Text(cited ? L10n.t("来自已关联的本地剃须皂", "From a Linked Soap in Your Library") : L10n.t("待核对", "Needs Review"))
                             .font(.headline)
                             .foregroundStyle(cited ? Color.primary : ShaveTheme.amber)
                         Spacer()
@@ -101,6 +101,12 @@ struct GearMetadataReviewSheet: View {
                         .controlSize(.small)
                     }
 
+                    if !cited {
+                        Text(L10n.t("网页摘录由 AI 提供，尚未与网页原文核对。请打开来源核实后再勾选。",
+                                    "These AI-supplied excerpts have not been checked against the pages. Open the sources before selecting."))
+                            .font(.callout).foregroundStyle(.secondary)
+                    }
+
                     ForEach(proposals) { proposal in
                         Toggle(isOn: Binding(
                             get: { selected.contains(proposal.id) },
@@ -113,20 +119,22 @@ struct GearMetadataReviewSheet: View {
                                 Text("\(proposal.item.canonicalDisplayName) · \(proposal.field.label)")
                                     .fontWeight(.semibold)
                                 Text(proposal.value)
-                                if proposal.value != proposal.original {
+                                if proposal.matchingSoapKey != nil {
+                                    Text(L10n.t("沿用同款皂 · \(proposal.original)", "From matching soap · \(proposal.original)"))
+                                        .foregroundStyle(.secondary)
+                                } else if proposal.value != proposal.original {
                                     Text(proposal.original).foregroundStyle(.secondary)
                                 }
-                                if let url = proposal.sourceURL {
-                                    Link(L10n.t("打开产品来源", "Open Product Source"), destination: url)
-                                } else {
-                                    Text(L10n.t("AI 建议 · 未附带网页引用", "AI Suggestion · No Web Citation"))
-                                        .foregroundStyle(ShaveTheme.amber)
-                                }
-                                if let excerpt = proposal.excerpt {
-                                    Text(excerpt).font(.callout).foregroundStyle(.secondary)
+                                ForEach(proposal.sourceLinks) { source in
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        let host = source.url.host ?? source.url.absoluteString
+                                        Link(source.contradicts ? L10n.t("冲突来源 · \(host)", "Conflicting source · \(host)") : host,
+                                             destination: source.url)
+                                        Text(source.excerpt).font(.callout).foregroundStyle(.secondary)
+                                    }
                                 }
                                 if !proposal.unsupportedTerms.isEmpty {
-                                    Text(L10n.t("原文未支持，已排除：\(proposal.unsupportedTerms.joined(separator: "、"))",
+                                    Text(L10n.t("所列摘录未支持，已排除：\(proposal.unsupportedTerms.joined(separator: "、"))",
                                                 "Excluded because absent from the excerpt: \(proposal.unsupportedTerms.joined(separator: ", "))"))
                                         .font(.callout)
                                         .foregroundStyle(.secondary)
@@ -152,6 +160,7 @@ struct GearMetadataReviewSheet: View {
             review = try await WebGearRecognizer.shared.supplementGearMetadata(targets: targets, config: config) { count in
                 await MainActor.run { completedCount = count }
             }
+            selected = Set(review.proposals.filter(\.highConfidence).map(\.id))
             errorMessage = review.stopReason
         } catch is CancellationError {
             return

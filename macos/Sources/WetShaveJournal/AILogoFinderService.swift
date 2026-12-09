@@ -1,6 +1,7 @@
 import Foundation
 import AppKit
 import CoreGraphics
+import ImageIO
 
 // MARK: - 原生 CoreGraphics 品牌 Logo 图像处理引擎（自动去白/黑/透明边、可选圆形裁切、256px 长边规范化）
 
@@ -539,26 +540,65 @@ protocol AILogoHTTPFetcher: Sendable {
     func fetch(url: URL) async -> (Data, HTTPURLResponse)?
 }
 
-struct URLSessionLogoHTTPFetcher: AILogoHTTPFetcher {
-    private let session: URLSession
+private final class LogoRedirectPolicy: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+    func urlSession(
+        _ session: URLSession,
+        task: URLSessionTask,
+        willPerformHTTPRedirection response: HTTPURLResponse,
+        newRequest request: URLRequest,
+        completionHandler: @escaping @Sendable (URLRequest?) -> Void
+    ) {
+        let allowed = request.url.map { AILogoFinderService.isSafePublicURL($0, allowImageCDN: true) } ?? false
+        completionHandler(allowed ? request : nil)
+    }
+}
 
-    init() {
-        let config = URLSessionConfiguration.default
+struct URLSessionLogoHTTPFetcher: AILogoHTTPFetcher {
+    static let maximumBodyBytes = 8 * 1024 * 1024
+
+    private let session: URLSession
+    private let responseByteLimit: Int
+
+    init(
+        configuration: URLSessionConfiguration = .ephemeral,
+        responseByteLimit: Int = URLSessionLogoHTTPFetcher.maximumBodyBytes
+    ) {
+        let config = configuration
         config.timeoutIntervalForRequest = 10
         config.timeoutIntervalForResource = 18
         config.httpMaximumConnectionsPerHost = 4
         config.httpAdditionalHeaders = [
             "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 14_5) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Safari/605.1.15"
         ]
-        self.session = URLSession(configuration: config)
+        self.session = URLSession(configuration: config, delegate: LogoRedirectPolicy(), delegateQueue: nil)
+        self.responseByteLimit = max(1, min(responseByteLimit, Self.maximumBodyBytes))
     }
 
     func fetch(url: URL) async -> (Data, HTTPURLResponse)? {
-        guard let (data, resp) = try? await session.data(from: url),
-              let http = resp as? HTTPURLResponse else {
+        guard AILogoFinderService.isSafePublicURL(url, allowImageCDN: true) else { return nil }
+        do {
+            let (bytes, response) = try await session.bytes(from: url)
+            defer { bytes.task.cancel() }
+            guard let http = response as? HTTPURLResponse,
+                  (200...299).contains(http.statusCode),
+                  http.expectedContentLength <= Int64(responseByteLimit) else {
+                return nil
+            }
+
+            var data = Data()
+            if http.expectedContentLength > 0 {
+                data.reserveCapacity(min(Int(http.expectedContentLength), 64 * 1024))
+            }
+            for try await byte in bytes {
+                // Content-Length may be absent or describe a compressed body.
+                // Enforce the same limit on the live stream either way.
+                guard data.count < responseByteLimit else { return nil }
+                data.append(byte)
+            }
+            return (data, http)
+        } catch {
             return nil
         }
-        return (data, http)
     }
 }
 
@@ -1097,20 +1137,40 @@ struct AILogoFinderService: Sendable {
 
     private func downloadCandidateImage(url: URL, minDimension: Int) async -> NSImage? {
         guard let (data, http) = await httpFetcher.fetch(url: url),
-              (200...299).contains(http.statusCode),
-              data.count > 120,
-              data.count <= 8 * 1024 * 1024 else {
-            return nil
-        }
+              (200...299).contains(http.statusCode) else { return nil }
         if let ct = http.value(forHTTPHeaderField: "Content-Type")?.lowercased(),
            ct.contains("text/html") || ct.contains("application/xhtml") || ct.contains("image/svg") {
             return nil
         }
-        guard let img = NSImage(data: data) else { return nil }
-        let w = img.representations.map(\.pixelsWide).max() ?? Int(img.size.width)
-        let h = img.representations.map(\.pixelsHigh).max() ?? Int(img.size.height)
-        guard w >= minDimension && h >= minDimension else { return nil }
-        return img
+        return Self.decodeDownloadedLogo(data, minDimension: minDimension)
+    }
+
+    /// Read pixel metadata before decoding. Store only a bounded preview for editing,
+    /// against which smart trimming and the final 256px PNG can run.
+    static func decodeDownloadedLogo(_ data: Data, minDimension: Int) -> NSImage? {
+        let metadataOptions = [kCGImageSourceShouldCache as String: false] as CFDictionary
+        guard data.count > 120, data.count <= URLSessionLogoHTTPFetcher.maximumBodyBytes,
+              let source = CGImageSourceCreateWithData(data as CFData, metadataOptions),
+              let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, metadataOptions) as? [String: Any],
+              let width = (properties[kCGImagePropertyPixelWidth as String] as? NSNumber)?.intValue,
+              let height = (properties[kCGImagePropertyPixelHeight as String] as? NSNumber)?.intValue,
+              width > 0, height > 0,
+              width >= minDimension, height >= minDimension,
+              width <= 8192, height <= 8192, width <= 20_000_000 / height else {
+            return nil
+        }
+        let options: [String: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways as String: true,
+            kCGImageSourceThumbnailMaxPixelSize as String: 1024,
+            kCGImageSourceCreateThumbnailWithTransform as String: true,
+            kCGImageSourceShouldCacheImmediately as String: true
+        ]
+        guard let thumbnail = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else { return nil }
+        // Keep actual bitmap pixels explicit even on 2x displays.
+        let representation = NSBitmapImageRep(cgImage: thumbnail)
+        let image = NSImage(size: representation.size)
+        image.addRepresentation(representation)
+        return image
     }
 
     private func normalizeSiteURLString(_ raw: String) -> String {

@@ -158,7 +158,7 @@ final class CloudSyncTests: XCTestCase {
         XCTAssertEqual(second.status, .upToDate)
     }
 
-    func testCrossDeviceFingerprintDedupAndCustomLogosSync() throws {
+    func testIdenticalShavesWithDistinctIDsStaySeparateAndCustomLogosSync() throws {
         let localDir = try makeTempDir("dedup_local")
         let cloudDir = try makeTempDir("dedup_cloud")
         defer {
@@ -222,13 +222,236 @@ final class CloudSyncTests: XCTestCase {
         XCTAssertEqual(result.logosPulled, 1)
         XCTAssertEqual(result.logosPushed, 1)
 
-        // 不同 UUID 但同日同核心器材防重收敛为单一确定性 ID (local-aaa)
+        // Neither record has evidence that its ID is an alias of the other one.
         let loaded = try XCTUnwrap(repo.load())
-        XCTAssertEqual(loaded.entries.count, 1)
-        XCTAssertEqual(loaded.entries[0].id, "local-aaa")
+        XCTAssertEqual(loaded.entries.map(\.id), ["local-aaa", "local-bbb"])
+        XCTAssertEqual(CloudSyncService.performBidirectionalSync(localRepository: repo, cloudSyncDirectory: cloudDir).status, .upToDate)
 
         XCTAssertTrue(FileManager.default.fileExists(atPath: localLogos.appendingPathComponent("blackland.png").path))
         XCTAssertTrue(FileManager.default.fileExists(atPath: cloudLogos.appendingPathComponent("karve.png").path))
+    }
+
+    func testSameGearTwoSessionsKeepBothNotesAndPhotoSets() throws {
+        let localDir = try makeTempDir(), cloudDir = try makeTempDir()
+        defer {
+            try? FileManager.default.removeItem(at: localDir)
+            try? FileManager.default.removeItem(at: cloudDir)
+        }
+        let local = JournalRepository(dataDirectoryURL: localDir), remote = JournalRepository(dataDirectoryURL: cloudDir)
+        let localPhotos = PhotoStorageService(dataDirectory: localDir)
+        let remotePhotos = PhotoStorageService(dataDirectory: cloudDir)
+        let morningPhoto = Data("morning photo bytes".utf8), eveningPhoto = Data("evening photo bytes".utf8)
+        let morningHash = PhotoStorageService.digest(morningPhoto), eveningHash = PhotoStorageService.digest(eveningPhoto)
+        try localPhotos.storeVerified(morningPhoto, hash: morningHash)
+        try remotePhotos.storeVerified(eveningPhoto, hash: eveningHash)
+        let gear = [JournalField(label: "剃须刀", value: "Test Razor"), JournalField(label: "剃须皂", value: "Test Soap")]
+        let morning = JournalEntry(id: "am", date: "2026-11-25", fields: gear + [
+            JournalField(label: "自定义备注", value: "Morning")
+        ])
+        let evening = JournalEntry(id: "pm", date: morning.date, fields: gear + [
+            JournalField(label: "过程", value: "BBS"), JournalField(label: "自定义备注", value: "Evening")
+        ])
+        func database(for entry: JournalEntry, hash: String, device: String) -> JournalDatabase {
+            var value = JournalDatabase(entries: [entry])
+            let rev = Revision(counter: 1, deviceID: device)
+            value.photoAttachments = PhotoAttachments(entries: [
+                entry.id: PhotoSet(items: [hash: PhotoItemRecord(state: .active, rev: rev)], cover: PhotoCoverRecord(hash: hash, rev: rev))
+            ])
+            return value
+        }
+        try local.persist(database(for: morning, hash: morningHash, device: "local"), createBackup: false, isReadOnlyProtected: false)
+        try remote.persist(database(for: evening, hash: eveningHash, device: "remote"), createBackup: false, isReadOnlyProtected: false)
+        XCTAssertEqual(CloudSyncService.performBidirectionalSync(localRepository: local, cloudSyncDirectory: cloudDir).status, .synced)
+        for repository in [local, remote] {
+            let db = try XCTUnwrap(repository.load())
+            XCTAssertEqual(db.entries.map(\.id), ["am", "pm"])
+            XCTAssertEqual(db.entries.map { $0.fieldValue(for: "自定义备注") }, ["Morning", "Evening"])
+            XCTAssertEqual(db.photoAttachments?.entries["am"]?.activeHashes, [morningHash])
+            XCTAssertEqual(db.photoAttachments?.entries["pm"]?.activeHashes, [eveningHash])
+        }
+        XCTAssertTrue(localPhotos.verifyPhoto(hash: eveningHash))
+        XCTAssertTrue(remotePhotos.verifyPhoto(hash: morningHash))
+    }
+
+    func testGearDeletionSurvivesStaleSyncAndRestoresOnlyItsOwnKeys() throws {
+        let localDir = try makeTempDir(), cloudDir = try makeTempDir()
+        defer {
+            try? FileManager.default.removeItem(at: localDir)
+            try? FileManager.default.removeItem(at: cloudDir)
+        }
+        let local = JournalRepository(dataDirectoryURL: localDir), remote = JournalRepository(dataDirectoryURL: cloudDir)
+        let first = GearMutationService.planCreateQuickGear(category: .soap, name: "Test Sample Soap", brand: "Test", in: JournalDatabase())
+        let base = first.plan.database
+        let item = try XCTUnwrap(GearCatalogService.gearItems(for: .soap, in: base).first)
+        let key = try XCTUnwrap(item.rawKeys.first)
+        try local.persist(base, createBackup: false, isReadOnlyProtected: false)
+        try remote.persist(base, createBackup: false, isReadOnlyProtected: false)
+
+        let deleted = GearMutationService.planDeleteGearItem(item, removeFromEntries: false, in: base).database
+        let deletionRev = try XCTUnwrap(deleted.deletedGearKeys?[key])
+        let recreated = GearMutationService.planCreateQuickGear(category: .soap, name: first.created.name, brand: "Test", in: deleted)
+        let recreatedRev = SyncTimestamp.parseISO8601EpochMillis(recreated.plan.database.overrides[key]?.updatedAt)
+        XCTAssertGreaterThan(try XCTUnwrap(recreatedRev), try XCTUnwrap(SyncTimestamp.parseISO8601EpochMillis(deletionRev)))
+        try local.persist(deleted, createBackup: true, isReadOnlyProtected: false)
+        XCTAssertEqual(CloudSyncService.performBidirectionalSync(localRepository: local, cloudSyncDirectory: cloudDir).status, .synced)
+        XCTAssertNil(try remote.load()?.overrides[key])
+
+        // An offline device returns with the old rule and a separate new item.
+        let other = GearMutationService.planCreateQuickGear(category: .soap, name: "Unrelated Test Soap", brand: "Test", in: JournalDatabase())
+        let otherKey = try XCTUnwrap(other.plan.database.overrides.keys.first)
+        var staleRemote = base
+        staleRemote.overrides[otherKey] = other.created
+        try JSONEncoder().encode(staleRemote).write(to: remote.journalFileURL, options: .atomic)
+        XCTAssertEqual(CloudSyncService.performBidirectionalSync(localRepository: local, cloudSyncDirectory: cloudDir).status, .synced)
+        for repository in [local, remote] {
+            let db = try XCTUnwrap(repository.load())
+            XCTAssertNil(db.overrides[key])
+            XCTAssertEqual(db.deletedGearKeys?[key], deletionRev)
+            XCTAssertNotNil(db.overrides[otherKey])
+        }
+        XCTAssertEqual(CloudSyncService.performBidirectionalSync(localRepository: local, cloudSyncDirectory: cloudDir).status, .upToDate)
+
+        let current = try XCTUnwrap(local.load())
+        let undone = GearMutationService.planUndoLastOverrideChange(in: current).database
+        XCTAssertEqual(undone.overrides[key]?.name, first.created.name)
+        XCTAssertNotNil(undone.overrides[otherKey])
+        try local.persist(undone, createBackup: true, isReadOnlyProtected: false)
+        XCTAssertEqual(CloudSyncService.performBidirectionalSync(localRepository: local, cloudSyncDirectory: cloudDir).status, .synced)
+        let refreshed = try XCTUnwrap(remote.load())
+        XCTAssertEqual(refreshed.overrides[key]?.name, first.created.name)
+        XCTAssertNotNil(refreshed.overrides[otherKey])
+    }
+
+    func testUndoOfInferredGearAlsoRestoresPendingAfterSync() throws {
+        let localDir = try makeTempDir(), cloudDir = try makeTempDir()
+        defer {
+            try? FileManager.default.removeItem(at: localDir)
+            try? FileManager.default.removeItem(at: cloudDir)
+        }
+        let local = JournalRepository(dataDirectoryURL: localDir), remote = JournalRepository(dataDirectoryURL: cloudDir)
+        let entry = JournalEntry(id: "entry", date: "2026-11-25", fields: [
+            JournalField(label: "剃须皂", value: "Inferred Test Soap")
+        ])
+        var base = JournalDatabase(entries: [entry])
+        let item = try XCTUnwrap(GearCatalogService.gearItems(for: .soap, in: base).first)
+        base.pending = item.rawKeys
+        XCTAssertFalse(base.pending.isEmpty)
+        XCTAssertTrue(base.overrides.isEmpty)
+        try local.persist(base, createBackup: false, isReadOnlyProtected: false)
+        try remote.persist(base, createBackup: false, isReadOnlyProtected: false)
+
+        let deleted = GearMutationService.planDeleteGearItem(item, removeFromEntries: true, in: base).database
+        try local.persist(deleted, createBackup: true, isReadOnlyProtected: false)
+        XCTAssertEqual(CloudSyncService.performBidirectionalSync(localRepository: local, cloudSyncDirectory: cloudDir).status, .synced)
+        XCTAssertEqual(try remote.load()?.pending, [])
+
+        let current = try XCTUnwrap(local.load())
+        let undone = GearMutationService.planUndoLastOverrideChange(in: current).database
+        XCTAssertTrue(undone.overrides.isEmpty)
+        try local.persist(undone, createBackup: true, isReadOnlyProtected: false)
+        XCTAssertEqual(CloudSyncService.performBidirectionalSync(localRepository: local, cloudSyncDirectory: cloudDir).status, .synced)
+        XCTAssertEqual(try remote.load()?.pending, base.pending)
+        XCTAssertEqual(try remote.load()?.entries.first?.soap, entry.soap)
+    }
+
+    func testMalformedAndFutureCloudJournalsStayByteForByteUntouched() throws {
+        let localDir = try makeTempDir(), cloudDir = try makeTempDir()
+        defer {
+            try? FileManager.default.removeItem(at: localDir)
+            try? FileManager.default.removeItem(at: cloudDir)
+        }
+        let repo = JournalRepository(dataDirectoryURL: localDir)
+        let remoteFile = cloudDir.appendingPathComponent("journal.json")
+        let body = [
+            #"{"entries":{"id":"remote","date":"2026-11-25","fields":[]}}"#,
+            #"{"entries":[20]}"#,
+            #"{"entries":[{"date":"2026-11-25","fields":[]}]}"#,
+            #"{"entries":[{"id":" ","date":"2026-11-25","fields":[]}]}"#,
+            #"{"entries":[{"id":"x","date":"2026-11-25","fields":[]},{"id":"x","date":"2026-11-25","fields":[]}]}"#,
+            #"{"overrides":{}}"#,
+            #"{"entries":[],"overrides":[]}"#,
+            #"{"entries":[],"deletedGearKeys":{"剃须皂|test":"invalid"}}"#,
+            #"{"entries":[],"deletedEntryIds":{"entry":"invalid"}}"#,
+            "{\"schemaVersion\":\(JournalDatabase.currentSchemaVersion + 1),\"entries\":[{\"id\":\"latest\",\"date\":\"2026-11-25\",\"fields\":[],\"newField\":\"preserve\"}]}"
+        ]
+        for value in body {
+            let payload = Data(value.utf8)
+            try payload.write(to: remoteFile, options: .atomic)
+            let result = CloudSyncService.performBidirectionalSync(localRepository: repo, cloudSyncDirectory: cloudDir)
+            XCTAssertEqual(result.status, .error, value)
+            XCTAssertNotNil(result.errorMessage)
+            XCTAssertFalse(result.localDidChange)
+            XCTAssertFalse(result.remoteDidChange)
+            XCTAssertFalse(FileManager.default.fileExists(atPath: repo.journalFileURL.path))
+            XCTAssertEqual(try Data(contentsOf: remoteFile), payload)
+        }
+        let future = Data(try XCTUnwrap(body.last).utf8)
+        try future.write(to: repo.journalFileURL)
+        let store = JournalStore(dataDirectoryURL: localDir, loadUserPreferences: false)
+        XCTAssertTrue(store.isReadOnlyProtected)
+        XCTAssertThrowsError(try store.save())
+        XCTAssertEqual(try Data(contentsOf: repo.journalFileURL), future)
+    }
+
+    func testWritesDuringSyncForceFreshMerge() throws {
+        let localDir = try makeTempDir(), cloudDir = try makeTempDir()
+        defer {
+            try? FileManager.default.removeItem(at: localDir)
+            try? FileManager.default.removeItem(at: cloudDir)
+        }
+        let local = JournalRepository(dataDirectoryURL: localDir), remote = JournalRepository(dataDirectoryURL: cloudDir)
+        func entry(_ id: String) -> JournalEntry { JournalEntry(id: id, date: "2026-11-25", fields: []) }
+        var localDB = JournalDatabase(entries: [entry("local-original")])
+        var remoteDB = JournalDatabase(entries: [entry("remote-original")])
+        try local.persist(localDB, createBackup: false, isReadOnlyProtected: false)
+        try remote.persist(remoteDB, createBackup: false, isReadOnlyProtected: false)
+        var attempts = 0
+        let result = CloudSyncService.performBidirectionalSync(localRepository: local, cloudSyncDirectory: cloudDir) {
+            attempts += 1
+            if attempts == 1 {
+                localDB.entries.append(entry("local-new"))
+                remoteDB.entries.append(entry("remote-new"))
+                try local.persist(localDB, createBackup: false, isReadOnlyProtected: false)
+                try JSONEncoder().encode(remoteDB).write(to: remote.journalFileURL, options: .atomic)
+            }
+        }
+        XCTAssertEqual(attempts, 2)
+        XCTAssertEqual(result.status, .synced)
+        XCTAssertTrue(result.localDidChange)
+        XCTAssertTrue(result.remoteDidChange)
+        let expected = ["local-new", "local-original", "remote-new", "remote-original"]
+        XCTAssertEqual(try local.load()?.entries.map(\.id), expected)
+        XCTAssertEqual(try remote.load()?.entries.map(\.id), expected)
+    }
+
+    func testWarmPhotoCheckDetectsSameSizeReplacementKeepingMTime() throws {
+        let localDir = try makeTempDir(), cloudDir = try makeTempDir()
+        defer {
+            try? FileManager.default.removeItem(at: localDir)
+            try? FileManager.default.removeItem(at: cloudDir)
+        }
+        let local = JournalRepository(dataDirectoryURL: localDir)
+        let localStorage = PhotoStorageService(dataDirectory: localDir), remoteStorage = PhotoStorageService(dataDirectory: cloudDir)
+        let bytes = Data("sample-photo".utf8), otherBytes = Data(repeating: 42, count: bytes.count)
+        let hash = PhotoStorageService.digest(bytes)
+        let revision = Revision(counter: 1, deviceID: "fixture")
+        var db = JournalDatabase(entries: [JournalEntry(id: "test", date: "2026-11-25", fields: [])])
+        db.photoAttachments = PhotoAttachments(entries: [
+            "test": PhotoSet(items: [hash: PhotoItemRecord(state: .active, rev: revision)], cover: PhotoCoverRecord(hash: hash, rev: revision))
+        ])
+        try localStorage.storeVerified(bytes, hash: hash)
+        try local.persist(db, createBackup: false, isReadOnlyProtected: false)
+        func sync() -> CloudSyncResult {
+            CloudSyncService.performBidirectionalSync(localRepository: local, cloudSyncDirectory: cloudDir)
+        }
+        XCTAssertEqual(sync().status, .synced)
+        XCTAssertEqual(sync().status, .upToDate)
+        let photo = try remoteStorage.originalURL(hash: hash)
+        let originalTime = try XCTUnwrap(try photo.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate)
+        try otherBytes.write(to: photo, options: .atomic)
+        try FileManager.default.setAttributes([.modificationDate: originalTime], ofItemAtPath: photo.path)
+        XCTAssertEqual(sync().status, .synced)
+        XCTAssertEqual(try Data(contentsOf: photo), bytes)
     }
 
     func testBlockedLogoSyncReportsPartialAndCanRetry() throws {

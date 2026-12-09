@@ -13,7 +13,8 @@ let package = Package(
     targets: [
         .executableTarget(
             name: "WetShaveJournal",
-            path: "Sources/WetShaveJournal"
+            path: "Sources/WetShaveJournal",
+            resources: [.copy("Resources/sotd_placeholder.png")]
         ),
         .executableTarget(
             name: "WetShaveJournalUpdater",

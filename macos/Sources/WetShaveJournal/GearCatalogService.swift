@@ -414,6 +414,7 @@ enum GearCatalogService {
             dst.scentNotes = src.scentNotes
             dst.scentNotesCleared = src.scentNotesCleared
         }
+        dst.inheritProductAttributes(from: src.productAttributes)
         if dst.knotSize == nil, let ks = src.knotSize { dst.knotSize = ks }
         if dst.knotShape == nil, let sh = src.knotShape { dst.knotShape = sh }
         if dst.isSample != true, src.isSample == true { dst.isSample = true }
@@ -457,6 +458,7 @@ enum GearCatalogService {
                 soapBaseCleared: category == .soap ? agg.override.soapBaseCleared : nil,
                 scentNotes: category.supportsSample ? agg.override.scentNotes : nil,
                 scentNotesCleared: category.supportsSample ? agg.override.scentNotesCleared : nil,
+                productAttributes: agg.override.productAttributes,
                 knotSize: agg.override.knotSize,
                 knotShape: agg.override.knotShape,
                 isSample: agg.override.isSample ?? false,
@@ -492,6 +494,48 @@ enum GearCatalogService {
             if a.totalUses != b.totalUses { return a.totalUses > b.totalUses }
             return a.brand < b.brand
         }
+    }
+
+    static func matchingItem(_ text: String, in items: [GearItem]) -> GearItem? {
+        let name = GearKnowledgeBase.normalizeKey(text)
+        guard !name.isEmpty else { return nil }
+        let identities = items.filter { item in
+            let key = "\(item.category.rawValue)|\(name)"
+            return item.rawKeys.contains(key) || item.canonicalKey == key ||
+                [item.name, item.canonicalDisplayName].contains { GearKnowledgeBase.normalizeKey($0) == name }
+        }
+        if !identities.isEmpty { return identities.count == 1 ? identities.first : nil }
+        let models = items.filter { GearKnowledgeBase.normalizeKey($0.model) == name }
+        return models.count == 1 ? models.first : nil
+    }
+
+    static func linkedSoap(key: String?, in soaps: [GearItem]) -> GearItem? {
+        guard let key else { return nil }
+        return soaps.first { $0.canonicalKey == key || $0.rawKeys.contains(key) }
+    }
+
+    static func matchingAftershaves(for soap: GearItem, in aftershaves: [GearItem]) -> [GearItem] {
+        let keys = Set(soap.rawKeys + [soap.canonicalKey])
+        let explicit = aftershaves.filter { $0.linkedSoapKey.map(keys.contains) == true }
+        let brand = GearKnowledgeBase.normalizeKey(soap.brand)
+        guard !brand.isEmpty, !["品牌未注明", "无品牌"].contains(brand) else { return explicit }
+
+        func scentName(_ item: GearItem) -> String {
+            let name = item.model.isEmpty ? item.name : item.model
+            let normalized = GearKnowledgeBase.normalizeKey(name.replacingOccurrences(
+                of: #"(?i)\b(?:after[\s-]*shave|shaving|soap|splash|balm|lotion|sample)\b|剃须皂|须后[水乳膏]?|小样"#,
+                with: "", options: .regularExpression
+            ))
+            if normalized.hasPrefix(brand), normalized.count > brand.count {
+                return String(normalized.dropFirst(brand.count))
+            }
+            return normalized
+        }
+        let name = scentName(soap)
+        let inferred = aftershaves.filter {
+            $0.linkedSoapKey == nil && !name.isEmpty && GearKnowledgeBase.normalizeKey($0.brand) == brand && scentName($0) == name
+        }
+        return explicit + inferred
     }
 
     static func searchCandidates(in all: [GearItem], query: String) -> [GearItem] {

@@ -239,32 +239,38 @@ final class JournalRepository {
         }
     }
 
+    /// Export exact on-disk bytes, including extensions from other clients. Missing data
+    /// is valid only for a new library; do not turn a vanished journal into a verified backup.
+    func backupSnapshot(fallbackDatabase: JournalDatabase) throws -> Data {
+        Self.writeCoordinator.lock()
+        defer { Self.writeCoordinator.unlock() }
+        if requireMountedCloudRoot && !FileManager.default.fileExists(atPath: dataDirectoryURL.path) {
+            throw JournalPersistenceError.cloudDirectoryUnavailable(dataDirectoryURL.path)
+        }
+        do {
+            let type = try FileManager.default.attributesOfItem(atPath: journalFileURL.path)[.type] as? FileAttributeType
+            guard type == .typeRegular else { throw CocoaError(.fileReadInvalidFileName) }
+            return try Data(contentsOf: journalFileURL)
+        } catch let error as CocoaError where error.code == .fileNoSuchFile || error.code == .fileReadNoSuchFile {
+            guard observedFile == nil else { throw JournalPersistenceError.staleSnapshot }
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.sortedKeys]
+            return try encoder.encode(fallbackDatabase)
+        }
+    }
+
     /// 创建并校验一份独立备份（毫秒时间戳 + 短 UUID，写入后校验可读且可 JSON 解码；清理旧备份时绝不删除最后一份有效备份）
     @discardableResult
     func createVerifiedBackup(fallbackDatabase: JournalDatabase, maxKeepCount: Int = 30) throws -> URL {
+        Self.writeCoordinator.lock()
+        defer { Self.writeCoordinator.unlock() }
         let fm = FileManager.default
+        let sourceData: Data
         do {
-            try fm.createDirectory(at: dataDirectoryURL, withIntermediateDirectories: true)
+            sourceData = try backupSnapshot(fallbackDatabase: fallbackDatabase)
             try fm.createDirectory(at: backupsDirectoryURL, withIntermediateDirectories: true)
         } catch {
             throw JournalPersistenceError.backupFailed(error)
-        }
-
-        let sourceData: Data
-        if fm.fileExists(atPath: journalFileURL.path) {
-            do {
-                sourceData = try Data(contentsOf: journalFileURL)
-            } catch {
-                throw JournalPersistenceError.backupFailed(error)
-            }
-        } else {
-            do {
-                let encoder = JSONEncoder()
-                encoder.outputFormatting = [.sortedKeys]
-                sourceData = try encoder.encode(fallbackDatabase)
-            } catch {
-                throw JournalPersistenceError.backupFailed(error)
-            }
         }
 
         let ts = Self.backupTimestampFormatter.string(from: Date())

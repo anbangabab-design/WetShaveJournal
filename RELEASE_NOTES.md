@@ -1,13 +1,21 @@
-## English
+# WetShaveJournal v1.5.1.2（Build 37）
 
-- **SOTD Details & Lightbox**: Photos and Shave Process share equal-width cards above Setup, with a stacked layout in narrow panes. The larger 16:10 preview keeps the full composition over a soft backdrop drawn from the same photo. Steps, settings and results sit above a two-column grid of preparation details. Open any photo in the native Lightbox. Process notes appear below Setup.
-- **Journal Photos & Cloud Sync**: SOTD attachments keep content-addressed storage, thumbnails, and sync retries. The gear-photo workbench, gear-photo editing and photo-based gear recognition have been retired. Existing gear attachments, files and undo data remain compatible. Legacy gear photos sync when available and their failures are reported separately. An unavailable legacy gear photo cannot block the journal upload.
-- **AI Soap Base & Scent Notes**: Review suggestions for missing fields on individual products or in a category. Suggestions without web citations have their own selection group and require explicit selection. Soap bases keep the maker's original name and version. Scent notes use concise Chinese terms separated by `、`. Existing values and explicitly cleared fields are protected across aliases.
-- **Gallery SOTD Share Cards & Text Export**: Export full-width photos with a two-column gear grid and existing brand logos in Light Paper and Dark Film. The preview fits the entire card, including fixed 3:4 PNGs at 1080 × 1440 px. Copy SOTD, Xiaohongshu, DFS BBCode or Reddit Markdown with personal notes omitted by default.
+适用于 Apple 芯片 Mac，系统要求 macOS 26 或更新版本。
 
 ## 简体中文
 
-- **SOTD 详情与原生灯箱**：「照片」和「剃须流程」等宽并排，置于「本日装备」上方，窄窗上下排列。16:10 大预览保留完整构图，以柔化的同图底衬填满边缘，点击可打开灯箱。流程卡的主标签条汇集步骤、档位、结果和肤感，准备信息以双列瓷砖呈现。「过程备注」置于装备下方。
-- **日记挂图与云盘同步**：日记照片保留按内容哈希存储、缩略图和待同步重试。停用器材实拍编辑、PhotoInbox 工作台和以图识装备。兼容已有器材照片引用、原地文件和撤销记录。旧器材图片继续尽力同步，失败单独提示，缺少旧器材图不会阻止日记上传。
-- **独立补全皂基与香调**：器材编辑器可单件补全，剃须皂与须后分类支持批量核对。无网页引用的建议独立分组，提供「全选本组」，默认不勾选。皂基保留厂商正式原名及版本，香调用简洁中文与「、」分隔。只补空项，保护别名中的已有值与显式清空。
-- **极简画廊风分享图与四种文案**：支持浅色纸感和暗色胶片，照片通栏展示，装备使用带品牌 Logo 的双列网格。预览按画幅完整缩放，小红书 3:4 导出为 1080 × 1440 px PNG。支持复制 SOTD、小红书、DFS BBCode 和 Reddit Markdown，默认省略个人备注。
+- **日记与同步**：按日记持久 ID 合并，保留同一天、同套器材写下的不同日记及其照片；器材移除和精确撤销可随同步传递。遇到损坏或来自未来版本的日记库时停止覆盖。多台设备建议一起升级。
+- **备份**：快速备份只包含日记 JSON。完整备份包含日记、器材、库内 JPEG 副本、自定义 Logo 和校验清单，不包含相机原片、API 密钥或设备同步设置。验证后的恢复写入新目录，当前日记库保持不动。
+- **AI**：密钥按服务地址隔离，可仅在本次运行使用，或保存到 macOS 钥匙串。旧版未绑定地址的密钥需要重新输入。未开启搜索时，联网补全不发送请求；服务不支持时不转普通聊天。来自网页的补全默认待人工核对，本地关联剃须皂的数据仍可预选。复盘区分未记录和真实的 0%；联网 Logo 下载限体积，预览按需缩小。
+- **日记界面**：照片卡保留等宽布局，可铺满或保留完整构图，后者使用柔和的同图底衬；剃须流程与状态标签更易扫描。列表支持上下键和回车；灯箱 1:1 按屏幕实际像素显示。
+- **分享图**：复制或保存前等待当前照片及样式准备完成；缺图时可主动选择纯文字。不会误用前一张图。
+- **构建**：默认仅打包，不安装或替换已安装的应用。应用内显示 v1.5.1.2；旧版更新器按数字排序，v1.5.2 仍高于 v1.5.1.2。
+
+## English
+
+- **Journal and sync:** Entries merge by persistent ID, so distinct shaves with identical dates and equipment keep their own photos. Gear deletion and precise undo sync. Invalid and newer-format journals are protected from overwrite. Upgrade all devices together.
+- **Backup:** Quick backup contains journal JSON only. Full backup includes the journal, gear, library JPEG copies, custom logos and a verification manifest. It excludes camera originals, API keys and sync settings. Restore validates the data and writes to a new folder, leaving the active library intact.
+- **AI:** Keys are tied to the service address and can be kept for the current session or saved in macOS Keychain. Re-enter legacy keys that were not bound to an address. Search-only fills skip unconfigured search and no longer fall back to paid plain chat. Online suggestions await review; values from a linked local soap can still be selected automatically. Reviews distinguish missing outcomes from actual 0% results, and online logo downloads and previews have size limits.
+- **Journal interface:** Equal-width photo and routine cards, fill and full-composition photo modes, with a soft matching backdrop for the latter. The diary supports Up, Down and Return. The lightbox uses true screen-pixel 1:1.
+- **Share cards:** Copy and export wait for the current photo and selected options. If a photo is missing, text-only export is a deliberate choice.
+- **Build:** Packaging does not replace an installed app. The in-app version is v1.5.1.2; numeric updater ordering still puts v1.5.2 above v1.5.1.2.

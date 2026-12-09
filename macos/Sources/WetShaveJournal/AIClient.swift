@@ -6,20 +6,37 @@ protocol AIClientTransport: Sendable {
     func data(for request: URLRequest, timeout: TimeInterval, resourceTimeout: TimeInterval) async throws -> (Data, URLResponse)
 }
 
+/// Never forward a credential-bearing request or its private prompt to another origin on redirect.
+final class AIRedirectPolicy: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+    static func allows(original: URLRequest?, proposed: URLRequest) -> Bool {
+        guard let original else { return false }
+        guard original.value(forHTTPHeaderField: "Authorization") != nil else { return true }
+        guard let from = original.url, let to = proposed.url,
+              let origin = AIEndpointOrigin(from.absoluteString) else { return false }
+        return AIEndpointOrigin(to.absoluteString) == origin
+    }
+    func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+                    newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
+        completionHandler(Self.allows(original: task.originalRequest, proposed: request) ? request : nil)
+    }
+}
+
 final class URLSessionAIClientTransport: AIClientTransport, @unchecked Sendable {
     private let standardSession: URLSession
     private let auditSession: URLSession
 
     init() {
-        let std = URLSessionConfiguration.default
+        let std = URLSessionConfiguration.ephemeral
+        std.urlCredentialStorage = nil; std.httpShouldSetCookies = false
         std.timeoutIntervalForRequest = 90
         std.timeoutIntervalForResource = 180
-        self.standardSession = URLSession(configuration: std)
+        self.standardSession = URLSession(configuration: std, delegate: AIRedirectPolicy(), delegateQueue: nil)
 
-        let aud = URLSessionConfiguration.default
+        let aud = URLSessionConfiguration.ephemeral
+        aud.urlCredentialStorage = nil; aud.httpShouldSetCookies = false
         aud.timeoutIntervalForRequest = 180
         aud.timeoutIntervalForResource = 300
-        self.auditSession = URLSession(configuration: aud)
+        self.auditSession = URLSession(configuration: aud, delegate: AIRedirectPolicy(), delegateQueue: nil)
     }
 
     func data(for request: URLRequest, timeout: TimeInterval, resourceTimeout: TimeInterval) async throws -> (Data, URLResponse) {
@@ -42,6 +59,7 @@ struct AIChatCompletionResult: Sendable {
     let actualModel: String
     let webSearchEvidence: AIWebSearchEvidence
     var citationURLs: Set<URL> = []
+    var citationHosts: [URL: String] = [:]
 
     static func citationURL(_ raw: String?) -> URL? {
         guard let raw, let url = URL(string: raw.trimmingCharacters(in: .whitespacesAndNewlines)),
@@ -54,6 +72,7 @@ struct AIChatCompletionResult: Sendable {
 enum AIClientError: LocalizedError {
     case missingAPIKey
     case missingModel
+    case searchUnavailable
     case apiNotEnabled
     case visionNotSupported
     case invalidResponse
@@ -93,6 +112,8 @@ enum AIClientError: LocalizedError {
         switch self {
         case .missingAPIKey:
             return L10n.t("未填写 API Key", "API key is empty")
+        case .searchUnavailable:
+            return L10n.t("当前通道无法使用联网搜索，未发送普通对话请求。", "Web search is unavailable; no plain-chat request was sent.")
         case .missingModel:
             return L10n.t("未填写模型名称", "Model name is empty")
         case .apiNotEnabled:
@@ -250,6 +271,7 @@ struct AIClient: Sendable {
         imageDataURL: String? = nil,
         config: AIConfig,
         useWebSearch: Bool = false,
+        requireWebSearch: Bool = false,
         useAuditTimeout: Bool = false,
         maxTokens: Int? = nil,
         temperature: Double = 0.15
@@ -268,9 +290,8 @@ struct AIClient: Sendable {
             contextLabel: "Base URL"
         )
 
-        let key = config.apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let key = config.key(for: url) else { throw AIClientError.missingAPIKey }
         let model = config.model.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !key.isEmpty else { throw AIClientError.missingAPIKey }
         guard !model.isEmpty else { throw AIClientError.missingModel }
 
         let cleanedImageURL = imageDataURL?.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -340,17 +361,19 @@ struct AIClient: Sendable {
         }
 
         let initialToolMode: WebSearchToolMode = {
-            guard useWebSearch, !hasImage else { return .none }
+            guard useWebSearch || requireWebSearch, !hasImage else { return .none }
             if config.shouldUseDeepSeekWebSearch { return .deepseek }
             if config.shouldUseGoogleSearch { return .googleSearch }
             return .none
         }()
 
+        if requireWebSearch && initialToolMode == .none { throw AIClientError.searchUnavailable }
         var (data, http) = try await perform(toolMode: initialToolMode)
         var didDowngrade = false
 
         // S07：仅在明确的参数/工具不兼容错误（HTTP 400/422 且不属于认证/限流/服务端错误）时降级重试一次
         if initialToolMode != .none && Self.shouldDowngradeWebSearchTool(statusCode: http.statusCode, responseData: data) {
+            if requireWebSearch { throw AIClientError.searchUnavailable }
             didDowngrade = true
             (data, http) = try await perform(toolMode: .none)
         }
@@ -373,25 +396,27 @@ struct AIClient: Sendable {
         let returnedModel = envelope.model?.trimmingCharacters(in: .whitespacesAndNewlines)
         let actualModel = (returnedModel?.isEmpty == false ? returnedModel! : model)
 
-        let evidence: AIWebSearchEvidence
-        if initialToolMode == .none {
-            evidence = .notRequested
-        } else if didDowngrade {
-            evidence = .downgradedToPlain
-        } else if Self.hasWebSearchGroundingEvidence(data: data, envelope: envelope) {
-            evidence = .verifiedWithSources
-        } else {
-            evidence = .toolAcceptedUnverified
-        }
-
         let annotations = envelope.choices?.first?.message?.annotations ?? []
         let citationStrings = (envelope.citations ?? []) + annotations.compactMap { annotation in
             guard annotation.type?.lowercased().contains("citation") == true else { return nil }
             return annotation.url_citation?.url ?? annotation.url
         }
+        var citations = Set(citationStrings.compactMap(AIChatCompletionResult.citationURL))
+        var citationHosts: [URL: String] = [:]
+        if initialToolMode != .none && !didDowngrade {
+            for source in Self.groundedSources(in: data) {
+                citations.insert(source.url)
+                if let host = source.host { citationHosts[source.url] = host }
+            }
+        }
+        let evidence: AIWebSearchEvidence
+        if initialToolMode == .none { evidence = .notRequested }
+        else if didDowngrade { evidence = .downgradedToPlain }
+        else { evidence = citations.isEmpty ? .toolAcceptedUnverified : .verifiedWithSources }
+
         return AIChatCompletionResult(
             content: content, actualModel: actualModel, webSearchEvidence: evidence,
-            citationURLs: Set(citationStrings.compactMap(AIChatCompletionResult.citationURL))
+            citationURLs: citations, citationHosts: citationHosts
         )
     }
 
@@ -401,7 +426,11 @@ struct AIClient: Sendable {
         if msg.contains("context_length") || msg.contains("maximum context") || msg.contains("insufficient_quota") || msg.contains("billing") {
             return false
         }
-        return true
+        // Invalid input unrelated to tools must not trigger a second, billable request.
+        let mentionsTool = ["tool", "google_search", "web_search", "google search", "web search", "grounding", "联网", "工具"].contains(where: msg.contains)
+        let unsupported = ["unsupported", "not supported", "does not support", "not available", "not enabled", "unknown",
+                           "unrecognized", "invalid", "not allowed", "unexpected", "无法", "不支持"].contains(where: msg.contains)
+        return mentionsTool && unsupported
     }
 
     static func isVisionUnsupportedError(statusCode: Int, responseData: Data) -> Bool {
@@ -435,33 +464,33 @@ struct AIClient: Sendable {
         return indicators.contains { msg.contains($0) }
     }
 
-    private static func hasWebSearchGroundingEvidence(
-        data: Data,
-        envelope: ChatCompletionResponseEnvelope
-    ) -> Bool {
-        if let citations = envelope.citations, !citations.isEmpty {
-            return true
-        }
-        if let annotations = envelope.choices?.first?.message?.annotations,
-           annotations.contains(where: { ($0.type ?? "").lowercased().contains("citation") || ($0.type ?? "").lowercased().contains("search") }) {
-            return true
-        }
-        guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-            return false
-        }
-        if root["groundingMetadata"] != nil || root["grounding_metadata"] != nil || root["search_results"] != nil {
-            return true
-        }
-        if let choices = root["choices"] as? [[String: Any]], let first = choices.first {
-            if first["groundingMetadata"] != nil || first["grounding_metadata"] != nil {
-                return true
+    private static func groundedSources(in data: Data) -> [(url: URL, host: String?)] {
+        guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return [] }
+        let choice = (root["choices"] as? [[String: Any]])?.first
+        let message = choice?["message"] as? [String: Any]
+        let candidate = (root["candidates"] as? [[String: Any]])?.first
+        let scopes = [root, choice, message, candidate].compactMap { $0 }
+
+        var sources: [(URL, String?)] = []
+        for scope in scopes {
+            let results = scope["search_results"] as? [[String: Any]] ?? []
+            let urls = (scope["citations"] as? [String] ?? []) + results.compactMap { $0["url"] as? String }
+            sources.append(contentsOf: urls.compactMap { raw in
+                AIChatCompletionResult.citationURL(raw).map { ($0, nil) }
+            })
+            let grounding = (scope["groundingMetadata"] ?? scope["grounding_metadata"]) as? [String: Any]
+            let chunks = (grounding?["groundingChunks"] ?? grounding?["grounding_chunks"]) as? [[String: Any]] ?? []
+            for chunk in chunks {
+                guard let web = chunk["web"] as? [String: Any],
+                      let url = AIChatCompletionResult.citationURL(web["uri"] as? String) else { continue }
+                let title = (web["title"] as? String)?.lowercased()
+                let host = title.flatMap {
+                    $0.range(of: #"^[a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z]{2,}$"#, options: .regularExpression) == nil ? nil : $0
+                }
+                sources.append((url, host))
             }
-            if let msg = first["message"] as? [String: Any],
-               msg["groundingMetadata"] != nil || msg["grounding_metadata"] != nil || msg["citations"] != nil {
-                return true
-            }
         }
-        return false
+        return sources
     }
 
     static func chatCompletionsURL(from baseURL: String) -> String {

@@ -12,17 +12,40 @@ enum ShaveTheme {
     static let crimson = Color(red: 0.80, green: 0.24, blue: 0.24)     // 刺痛 / 错误
     static let slate = Color(red: 0.32, green: 0.50, blue: 0.72)       // 借用雾蓝
 
-    // Apple 原生动态黑白灰背景
+    // Label ink is separate from decorative fills, so small status text stays legible.
+    static let forestSeal = Color(red: 0.16, green: 0.40, blue: 0.30)
+
+    static func forestInk(_ scheme: ColorScheme) -> Color {
+        scheme == .dark ? Color(red: 0.51, green: 0.80, blue: 0.65) : forestSeal
+    }
+
+    static func amberInk(_ scheme: ColorScheme) -> Color {
+        scheme == .dark ? Color(red: 0.98, green: 0.76, blue: 0.43) : Color(red: 0.46, green: 0.29, blue: 0.08)
+    }
+
+    static func readableInk(_ color: Color, scheme: ColorScheme) -> Color {
+        if color == forest { return forestInk(scheme) }
+        if color == amber { return amberInk(scheme) }
+        if color == crimson {
+            return scheme == .dark ? Color(red: 1.00, green: 0.65, blue: 0.64) : Color(red: 0.63, green: 0.17, blue: 0.18)
+        }
+        if color == accent || color == slate {
+            return scheme == .dark ? Color(red: 0.61, green: 0.76, blue: 0.98) : Color(red: 0.15, green: 0.34, blue: 0.58)
+        }
+        return color
+    }
+
+    // 轻暖纸白与中性炭黑，只用于 UI 基底，照片不套色。
     static func canvasBackground(_ scheme: ColorScheme) -> Color {
         scheme == .dark
-            ? Color(red: 0.095, green: 0.098, blue: 0.106)
-            : Color(red: 0.962, green: 0.965, blue: 0.972)
+            ? Color(red: 0.096, green: 0.096, blue: 0.103)
+            : Color(red: 0.964, green: 0.957, blue: 0.939)
     }
 
     static func cardBackground(_ scheme: ColorScheme) -> Color {
         scheme == .dark
-            ? Color(red: 0.145, green: 0.149, blue: 0.160)
-            : Color.white
+            ? Color(red: 0.144, green: 0.144, blue: 0.153)
+            : Color(red: 1.0, green: 0.994, blue: 0.981)
     }
 
     static func subtleSurface(_ scheme: ColorScheme) -> Color {
@@ -129,6 +152,7 @@ struct TagPill: View {
     var neutral: Bool = false
 
     var body: some View {
+        let fillColor = color == ShaveTheme.forest ? ShaveTheme.forestSeal : ShaveTheme.readableInk(color, scheme: .light)
         Text(text)
             .font(.system(size: 13, weight: .medium))
             .lineLimit(1)
@@ -139,13 +163,13 @@ struct TagPill: View {
                     .fill(
                         neutral
                             ? ShaveTheme.neutralPillBackground(scheme)
-                            : (filled ? color : color.opacity(0.13))
+                            : (filled ? fillColor : color.opacity(0.13))
                     )
             )
             .foregroundStyle(
                 neutral
                     ? Color.primary.opacity(0.78)
-                    : (filled ? Color.white : color)
+                    : (filled ? Color.white : ShaveTheme.readableInk(color, scheme: scheme))
             )
     }
 }

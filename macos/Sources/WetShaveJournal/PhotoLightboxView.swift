@@ -30,26 +30,87 @@ struct PhotoLightboxPresentation: Identifiable, Equatable {
     }
 }
 
+// MARK: - Window-scoped AppKit key handling for native SwiftUI sheets
+
+/// The representable's view discovers the actual sheet window after mounting.
+/// App-wide local monitors must pass through events for every other window.
+@MainActor
+struct PhotoKeyEventScope: NSViewRepresentable {
+    let handle: (NSEvent) -> NSEvent?
+
+    func makeNSView(context: Context) -> ScopeView { ScopeView() }
+
+    func updateNSView(_ view: ScopeView, context: Context) {
+        view.handle = handle
+    }
+
+    static func dismantleNSView(_ view: ScopeView, coordinator: ()) {
+        view.stopMonitoring()
+        view.handle = nil
+    }
+
+    final class ScopeView: NSView {
+        var handle: ((NSEvent) -> NSEvent?)?
+        private var monitor: Any?
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            stopMonitoring()
+            guard window != nil else { return }
+            monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+                guard let self, let window = self.window,
+                      event.window === window, window.isKeyWindow, window.attachedSheet == nil,
+                      let handle = self.handle else { return event }
+                return handle(event)
+            }
+        }
+
+        func stopMonitoring() {
+            if let monitor {
+                NSEvent.removeMonitor(monitor)
+                self.monitor = nil
+            }
+        }
+
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+    }
+}
+
+enum PhotoZoomGeometry {
+    /// SwiftUI lays out in points; 1:1 maps each stored pixel to a backing pixel.
+    static func actualScale(pixelWidth: Int, fittedWidth: CGFloat, displayScale: CGFloat) -> CGFloat {
+        guard pixelWidth > 0, fittedWidth.isFinite, fittedWidth > 0,
+              displayScale.isFinite, displayScale > 0 else { return 1 }
+        return CGFloat(pixelWidth) / (fittedWidth * displayScale)
+    }
+}
+
 // MARK: - 原生 macOS 全屏 Lightbox 灯箱视图
 
 struct PhotoLightboxView: View {
     @EnvironmentObject var store: JournalStore
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.displayScale) private var displayScale
 
     let presentation: PhotoLightboxPresentation
 
-    @State private var currentIndex: Int = 0
+    @State private var currentIndex: Int
     @State private var loadedImage: CGImage? = nil
     @State private var loadFailed: Bool = false
     @State private var isLoading: Bool = false
 
     // 缩放与平移状态（zoomScale == 1.0 表示「适合窗口」尺寸）
     @State private var zoomScale: CGFloat = 1.0
+    @State private var viewingActualPixels = false
     @State private var magnifyBaseScale: CGFloat? = nil
     @State private var panOffset: CGSize = .zero
     @State private var dragTranslation: CGSize = .zero
     @State private var viewportSize: CGSize = .zero
-    @State private var keyEventMonitor: Any? = nil
+
+    init(presentation: PhotoLightboxPresentation) {
+        self.presentation = presentation
+        _currentIndex = State(initialValue: presentation.initialIndex)
+    }
 
     private var currentItem: LightboxPhotoItem? {
         guard presentation.items.indices.contains(currentIndex) else { return nil }
@@ -75,7 +136,7 @@ struct PhotoLightboxView: View {
 
     private func actualSizeScale(for image: CGImage, in viewport: CGSize) -> CGFloat {
         let fit = fitSize(for: image, in: viewport)
-        return max(0.1, CGFloat(image.width) / max(1, fit.width))
+        return PhotoZoomGeometry.actualScale(pixelWidth: image.width, fittedWidth: fit.width, displayScale: displayScale)
     }
 
     private func zoomBounds(for image: CGImage?, in viewport: CGSize) -> (min: CGFloat, max: CGFloat, oneToOne: CGFloat) {
@@ -102,13 +163,13 @@ struct PhotoLightboxView: View {
     }
 
     private var isAtFit: Bool {
-        abs(zoomScale - 1.0) < 0.02
+        !viewingActualPixels && abs(zoomScale - 1.0) < 0.02
     }
 
     private var isAtOneToOne: Bool {
         guard let img = loadedImage, viewportSize.width > 1 else { return false }
         let oneToOne = actualSizeScale(for: img, in: viewportSize)
-        return abs(zoomScale - oneToOne) < 0.03
+        return viewingActualPixels || abs(zoomScale / oneToOne - 1) < 0.005
     }
 
     private var canPan: Bool {
@@ -122,7 +183,7 @@ struct PhotoLightboxView: View {
             return L10n.t("适合", "Fit")
         }
         let oneToOne = actualSizeScale(for: img, in: viewportSize)
-        let actualPercent = Int((zoomScale / max(0.01, oneToOne) * 100).rounded())
+        let actualPercent = Int((zoomScale / oneToOne * 100).rounded())
         if isAtFit {
             return "\(L10n.t("适合", "Fit")) · \(actualPercent)%"
         }
@@ -149,13 +210,11 @@ struct PhotoLightboxView: View {
         .preferredColorScheme(.dark)
         .frame(minWidth: 680, idealWidth: idealW, maxWidth: .infinity,
                minHeight: 500, idealHeight: idealH, maxHeight: .infinity)
-        .onAppear {
-            currentIndex = presentation.initialIndex
-            installKeyMonitor()
+        .background {
+            PhotoKeyEventScope(handle: handleKeyEvent)
+                .accessibilityHidden(true)
         }
-        .onDisappear {
-            removeKeyMonitor()
-        }
+        .onChange(of: displayScale) { _, _ in updateZoomForViewport(viewportSize) }
         .task(id: "\(currentItem?.id ?? "")|\(store.photoReloadToken)") {
             await loadCurrentPhoto()
         }
@@ -223,7 +282,7 @@ struct PhotoLightboxView: View {
                 }
                 .buttonStyle(.plain)
                 .disabled(loadedImage == nil)
-                .help(L10n.t("切换「适合窗口」与「原像素 1:1」(⌘1 / 双击图片)", "Toggle Fit Window / Actual 1:1 (⌘1 / Double-click)"))
+                .help(L10n.t("在适合窗口与馆藏照片 1:1 像素之间切换（⌘1 / 双击）", "Toggle Fit Window / Stored Photo Pixels 1:1 (⌘1 / Double-click)"))
             }
 
             Button {
@@ -315,6 +374,7 @@ struct PhotoLightboxView: View {
                                     magnifyBaseScale = base
                                     let bounds = zoomBounds(for: loadedImage, in: geo.size)
                                     let next = min(bounds.max, max(bounds.min, base * value.magnification))
+                                    viewingActualPixels = false
                                     zoomScale = next
                                     panOffset = clampedOffset(panOffset, image: loadedImage, zoom: next, viewport: geo.size)
                                 }
@@ -378,7 +438,7 @@ struct PhotoLightboxView: View {
             }
             .onChange(of: geo.size) { _, newSize in
                 viewportSize = newSize
-                panOffset = clampedOffset(panOffset, image: loadedImage, zoom: zoomScale, viewport: newSize)
+                updateZoomForViewport(newSize)
             }
         }
         .padding(.vertical, 6)
@@ -459,23 +519,26 @@ struct PhotoLightboxView: View {
     private func selectPhoto(at index: Int) {
         guard presentation.items.indices.contains(index), index != currentIndex else { return }
         currentIndex = index
+        // Invalidate the old canvas immediately, before the next load task starts.
+        loadedImage = nil
+        loadFailed = false
+        isLoading = true
         resetZoomAndPan(animated: false)
     }
 
     private func goToPrevious() {
         guard canGoPrevious else { return }
-        currentIndex -= 1
-        resetZoomAndPan(animated: false)
+        selectPhoto(at: currentIndex - 1)
     }
 
     private func goToNext() {
         guard canGoNext else { return }
-        currentIndex += 1
-        resetZoomAndPan(animated: false)
+        selectPhoto(at: currentIndex + 1)
     }
 
     private func resetZoomAndPan(animated: Bool) {
         let apply = {
+            viewingActualPixels = false
             zoomScale = 1.0
             panOffset = .zero
             dragTranslation = .zero
@@ -492,6 +555,7 @@ struct PhotoLightboxView: View {
         let clamped = min(bounds.max, max(bounds.min, target))
         let nextOffset = clampedOffset(panOffset, image: loadedImage, zoom: clamped, viewport: viewportSize)
         let apply = {
+            viewingActualPixels = false
             zoomScale = clamped
             panOffset = nextOffset
             dragTranslation = .zero
@@ -514,11 +578,11 @@ struct PhotoLightboxView: View {
     }
 
     private func toggleFitAndActualSize() {
-        guard let img = loadedImage else { return }
+        guard let img = loadedImage, viewportSize.width > 1, viewportSize.height > 1 else { return }
         if isAtFit {
-            let oneToOne = actualSizeScale(for: img, in: viewportSize)
-            let target = abs(oneToOne - 1.0) < 0.04 ? 2.0 : oneToOne
+            let target = actualSizeScale(for: img, in: viewportSize)
             withAnimation(.easeInOut(duration: 0.18)) {
+                viewingActualPixels = true
                 zoomScale = target
                 panOffset = .zero
                 dragTranslation = .zero
@@ -526,6 +590,14 @@ struct PhotoLightboxView: View {
         } else {
             resetZoomAndPan(animated: true)
         }
+    }
+
+    private func updateZoomForViewport(_ viewport: CGSize) {
+        guard let img = loadedImage, viewport.width > 1, viewport.height > 1 else { return }
+        if viewingActualPixels {
+            zoomScale = actualSizeScale(for: img, in: viewport)
+        }
+        panOffset = clampedOffset(panOffset, image: img, zoom: zoomScale, viewport: viewport)
     }
 
     private func loadCurrentPhoto() async {
@@ -541,6 +613,7 @@ struct PhotoLightboxView: View {
         resetZoomAndPan(animated: false)
 
         let storage = store.photoStorage
+        let reloadToken = store.photoReloadToken
         do {
             let cgImage: CGImage
             switch item.source {
@@ -553,64 +626,54 @@ struct PhotoLightboxView: View {
                 guard let decoded else { throw CocoaError(.fileReadCorruptFile) }
                 cgImage = decoded
             }
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, currentItem?.id == item.id, reloadToken == store.photoReloadToken else { return }
             loadedImage = cgImage
             loadFailed = false
             isLoading = false
         } catch {
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, currentItem?.id == item.id, reloadToken == store.photoReloadToken else { return }
             loadedImage = nil
             loadFailed = true
             isLoading = false
         }
     }
 
-    private func installKeyMonitor() {
-        removeKeyMonitor()
-        keyEventMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
-            let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
-            let noAltCtrl = !flags.contains(.option) && !flags.contains(.control)
+    private func handleKeyEvent(_ event: NSEvent) -> NSEvent? {
+        let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        let noAltCtrl = !flags.contains(.option) && !flags.contains(.control)
 
-            if event.keyCode == 53 { // ESC
-                dismiss()
-                return nil
-            }
-            if event.keyCode == 123 && noAltCtrl && !flags.contains(.command) { // Left Arrow
-                goToPrevious()
-                return nil
-            }
-            if event.keyCode == 124 && noAltCtrl && !flags.contains(.command) { // Right Arrow
-                goToNext()
-                return nil
-            }
-            if flags.contains(.command) && noAltCtrl {
-                let chars = event.charactersIgnoringModifiers?.lowercased() ?? ""
-                if chars == "+" || chars == "=" || event.keyCode == 24 || event.keyCode == 69 {
-                    zoomIn()
-                    return nil
-                }
-                if chars == "-" || chars == "_" || event.keyCode == 27 || event.keyCode == 78 {
-                    zoomOut()
-                    return nil
-                }
-                if chars == "0" || event.keyCode == 29 || event.keyCode == 82 {
-                    resetZoomAndPan(animated: true)
-                    return nil
-                }
-                if chars == "1" || event.keyCode == 18 || event.keyCode == 83 {
-                    toggleFitAndActualSize()
-                    return nil
-                }
-            }
-            return event
+        if event.keyCode == 53 { // ESC
+            dismiss()
+            return nil
         }
-    }
-
-    private func removeKeyMonitor() {
-        if let monitor = keyEventMonitor {
-            NSEvent.removeMonitor(monitor)
-            keyEventMonitor = nil
+        if event.keyCode == 123 && noAltCtrl && !flags.contains(.command) { // Left Arrow
+            goToPrevious()
+            return nil
         }
+        if event.keyCode == 124 && noAltCtrl && !flags.contains(.command) { // Right Arrow
+            goToNext()
+            return nil
+        }
+        if flags.contains(.command) && noAltCtrl {
+            let chars = event.charactersIgnoringModifiers?.lowercased() ?? ""
+            if chars == "+" || chars == "=" || event.keyCode == 24 || event.keyCode == 69 {
+                zoomIn()
+                return nil
+            }
+            if chars == "-" || chars == "_" || event.keyCode == 27 || event.keyCode == 78 {
+                zoomOut()
+                return nil
+            }
+            if chars == "0" || event.keyCode == 29 || event.keyCode == 82 {
+                resetZoomAndPan(animated: true)
+                return nil
+            }
+            if chars == "1" || event.keyCode == 18 || event.keyCode == 83 {
+                toggleFitAndActualSize()
+                return nil
+            }
+        }
+        return event
     }
 }
 
@@ -876,10 +939,12 @@ enum PhotoInputHelper {
                     collected.append((idx, .fileURL(fileURL)))
                     lock.unlock()
                 }
-            } else if provider.hasItemConformingToTypeIdentifier(UTType.image.identifier) {
+            } else if let imageType = provider.registeredTypeIdentifiers.first(where: {
+                UTType($0)?.conforms(to: .image) == true
+            }) {
                 acceptedAny = true
                 group.enter()
-                provider.loadDataRepresentation(forTypeIdentifier: UTType.image.identifier) { data, _ in
+                provider.loadDataRepresentation(forTypeIdentifier: imageType) { data, _ in
                     defer { group.leave() }
                     guard let data, !data.isEmpty else { return }
                     lock.lock()
@@ -901,7 +966,7 @@ enum PhotoInputHelper {
     static func preparePayloads(
         _ payloads: [PhotoImportPayload],
         using storage: PhotoStorageService,
-        thumbPixels: Int = 240
+        thumbPixels: Int?
     ) async -> (photos: [PreparedStagedPhoto], failedCount: Int) {
         await Task.detached(priority: .userInitiated) {
             var prepared: [PreparedStagedPhoto] = []
@@ -915,7 +980,7 @@ enum PhotoInputHelper {
                     case .imageData(let data):
                         result = try storage.preparePhoto(data: data)
                     }
-                    let thumb = PhotoStorageService.decodeImage(from: result.data, maxPixels: thumbPixels)
+                    let thumb = thumbPixels.flatMap { PhotoStorageService.decodeImage(from: result.data, maxPixels: $0) }
                     prepared.append(PreparedStagedPhoto(hash: result.hash, jpegData: result.data, thumbnail: thumb))
                 } catch {
                     failed += 1

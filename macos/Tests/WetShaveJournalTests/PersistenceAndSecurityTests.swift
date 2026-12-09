@@ -188,69 +188,40 @@ final class PersistenceAndSecurityTests: XCTestCase {
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
         defer { defaults.removePersistentDomain(forName: suiteName) }
 
-        // 1. 迁移成功：写入模拟 Keychain、回读一致、清除明文 legacy key
-        defaults.set("sk-secret-legacy-12345", forKey: AIConfig.legacyAPIKeyDefaultsKey)
-        var mockKeychain: String? = nil
-        let migrated = AIConfig.loadWithKeychainMigration(
-            defaults: defaults,
-            keychainRead: { mockKeychain },
-            keychainSave: { mockKeychain = $0 }
-        )
-        XCTAssertNil(migrated.warning)
-        XCTAssertEqual(migrated.config.apiKey, "sk-secret-legacy-12345")
-        XCTAssertEqual(mockKeychain, "sk-secret-legacy-12345")
-        XCTAssertNil(defaults.string(forKey: AIConfig.legacyAPIKeyDefaultsKey))
-
-        // 日志脱敏校验：绝不泄露真实 Key
-        XCTAssertFalse(migrated.config.description.contains("sk-secret-legacy-12345"))
-        XCTAssertTrue(migrated.config.description.contains("<redacted>"))
-
-        // 2. 迁移失败：保留旧明文确保可用并给出 warning
-        defaults.set("sk-fallback-key-999", forKey: AIConfig.legacyAPIKeyDefaultsKey)
-        let failedMig = AIConfig.loadWithKeychainMigration(
-            defaults: defaults,
-            keychainRead: { nil },
-            keychainSave: { _ in throw KeychainStoreError.osStatus(-25293) }
-        )
-        XCTAssertNotNil(failedMig.warning)
-        XCTAssertEqual(failedMig.config.apiKey, "sk-fallback-key-999")
-        XCTAssertEqual(defaults.string(forKey: AIConfig.legacyAPIKeyDefaultsKey), "sk-fallback-key-999")
-
-        // 3. 本地私有加密文件存储校验（0700 目录 + 0600 文件 + AES-GCM 密文无明文泄露 + 删除回读）
-        let secretRoot = try makeTempDir("local_secret")
-        defer { try? FileManager.default.removeItem(at: secretRoot) }
-        let secretDir = secretRoot.appendingPathComponent("WetShaveJournal_Secrets", isDirectory: true)
-        let secretFile = secretDir.appendingPathComponent("ai_key.bin", isDirectory: false)
-
-        XCTAssertNil(try LocalSecretStore.read(from: secretFile))
-
-        let sampleKey = "sk-live-local-secret-9876543210"
-        try LocalSecretStore.save(sampleKey, to: secretFile)
-        XCTAssertEqual(try LocalSecretStore.read(from: secretFile), sampleKey)
-
-        // 验证磁盘密文不包含明文 Key 或其 Base64 编码
-        let rawBytes = try Data(contentsOf: secretFile)
-        XCTAssertNil(rawBytes.range(of: Data(sampleKey.utf8)))
-        XCTAssertNil(rawBytes.range(of: Data(Data(sampleKey.utf8).base64EncodedString().utf8)))
-
-        // 验证严格权限：目录 0700，文件 0600
-        let dirPerms = try FileManager.default.attributesOfItem(atPath: secretDir.path)[.posixPermissions] as? NSNumber
-        let filePerms = try FileManager.default.attributesOfItem(atPath: secretFile.path)[.posixPermissions] as? NSNumber
-        XCTAssertEqual((dirPerms?.intValue ?? 0) & 0o777, 0o700)
-        XCTAssertEqual((filePerms?.intValue ?? 0) & 0o777, 0o600)
-
-        // 默认路径独立于 Google Drive CloudStorage 与 journal.json 所在目录
-        let defaultSecretPath = LocalSecretStore.defaultAIKeyFileURL.path
-        XCTAssertTrue(defaultSecretPath.hasSuffix("/Library/Application Support/WetShaveJournal_Secrets/ai_key.bin"))
-        XCTAssertFalse(defaultSecretPath.contains("/Library/CloudStorage/"))
-
-        // 损坏密文必须安全报错
-        try Data("corrupted-bytes".utf8).write(to: secretFile)
-        XCTAssertThrowsError(try LocalSecretStore.read(from: secretFile))
-
-        // 删除后回读为 nil
-        try LocalSecretStore.delete(at: secretFile)
-        XCTAssertNil(try LocalSecretStore.read(from: secretFile))
+        let scratch = try makeTempDir("unscoped")
+        defer { try? FileManager.default.removeItem(at: scratch) }
+        let oldFile = scratch.appendingPathComponent("ai_key.bin")
+        try Data("inert synthetic fixture, never decrypted".utf8).write(to: oldFile)
+        defaults.set("dummy-unbound", forKey: LegacyAICredentials.defaultsKey)
+        defaults.set("https://service-b.example/v1", forKey: "WetShaveJournal.AI.BaseURL")
+        XCTAssertTrue(LegacyAICredentials.exist(defaults: defaults, at: oldFile))
+        let a = try XCTUnwrap(AIEndpointOrigin("https://service-a.example/v1"))
+        let b = try XCTUnwrap(AIEndpointOrigin("HTTPS://SERVICE-B.EXAMPLE:443/v2"))
+        XCTAssertEqual(b.account, "https://service-b.example")
+        var items = [a: "dummy-bound-a"]
+        var reads: [AIEndpointOrigin] = []
+        let first = AIConfig.load(defaults: defaults, hasLegacyCredential: true) { origin in
+            reads.append(origin); return items[origin]
+        }
+        XCTAssertEqual(reads, [b]); XCTAssertNotNil(first.warning); XCTAssertTrue(first.config.apiKey.isEmpty)
+        XCTAssertEqual(items.count, 1)
+        XCTAssertEqual(defaults.string(forKey: LegacyAICredentials.defaultsKey), "dummy-unbound")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: oldFile.path))
+        items[b] = "dummy-bound-b"
+        let bound = AIConfig.load(defaults: defaults, hasLegacyCredential: true) { items[$0] }
+        XCTAssertEqual(bound.config.apiKey, "dummy-bound-b"); XCTAssertNil(bound.warning)
+        XCTAssertFalse(bound.config.description.contains("dummy-bound-b"))
+        XCTAssertEqual(AIEndpointOrigin("https://service-b.example/v1"), b)
+        XCTAssertNotEqual(AIEndpointOrigin("https://service-b.example:8443/v1"), b)
+        XCTAssertNil(AIEndpointOrigin("https://user:pass@service-b.example/v1"))
+        XCTAssertNil(AIEndpointOrigin("https://service-b.example/v1?q=test"))
+        XCTAssertNil(AIEndpointOrigin("https://service-b.example:70000/v1"))
+        XCTAssertEqual(AIEndpointOrigin("http://[::1]:8317/v1")?.account, "http://[::1]:8317")
+        let denied = AIConfig.load(defaults: defaults, hasLegacyCredential: true) { _ in throw KeychainStoreError.osStatus(-25293) }
+        XCTAssertTrue(denied.config.apiKey.isEmpty); XCTAssertNotNil(denied.warning)
+        try LegacyAICredentials.remove(defaults: defaults, at: oldFile)
+        XCTAssertFalse(LegacyAICredentials.exist(defaults: defaults, at: oldFile))
+        XCTAssertEqual(items, [a: "dummy-bound-a", b: "dummy-bound-b"])
 
         // 4. 网络端点安全校验
         XCTAssertNotNil(EndpointSecurityValidator.validate("https://api.deepseek.com/v1", allowLocalHTTP: true).url)

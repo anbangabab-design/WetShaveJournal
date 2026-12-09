@@ -1,4 +1,5 @@
 import Foundation
+import Darwin
 
 // MARK: - 云盘双端同步状态与结果模型
 
@@ -142,7 +143,7 @@ struct CloudMergeOutput {
     var remoteDidChange: Bool = false
 }
 
-// MARK: - 云盘 journal.json + CustomLogos/ 智能双向合并引擎（与 Windows Rust 端算法完全对齐）
+// MARK: - 云盘 journal.json + CustomLogos/ 双向合并
 
 enum CloudSyncService {
     private static let maxHistoryDepth = 30
@@ -150,107 +151,125 @@ enum CloudSyncService {
     private static let logoExtensions: Set<String> = [
         "png", "jpg", "jpeg", "webp", "gif", "ico", "bmp", "svg", "heic", "tiff"
     ]
-    private static let coreTopLevelKeys: Set<String> = [
-        "schemaVersion", "entries", "duplicates", "skipped", "lastSync",
-        "overrides", "pending", "history", "deletedSourceIDs", "deletedEntryIds", "photoAttachments"
-    ]
+    private static let coreTopLevelKeys = JournalDatabase.knownTopLevelKeys
+    private static let verifiedPhotoStamps: NSCache<NSURL, NSString> = {
+        let cache = NSCache<NSURL, NSString>()
+        cache.countLimit = 4_096
+        return cache
+    }()
 
     // MARK: - 顶层入口：执行一次完整的双向同步
 
     static func performBidirectionalSync(
         localRepository: JournalRepository,
-        cloudSyncDirectory: URL
+        cloudSyncDirectory: URL,
+        beforePublish: (() throws -> Void)? = nil
     ) -> CloudSyncResult {
-        JournalRepository.writeCoordinator.lock()
-        defer { JournalRepository.writeCoordinator.unlock() }
         let nowISO = SyncTimestamp.nowISO8601()
-        let fm = FileManager.default
-
-        // 1. 校验云盘同步目录是否可访问（不静默创建未挂载云盘根目录）
-        var isDir: ObjCBool = false
-        guard fm.fileExists(atPath: cloudSyncDirectory.path, isDirectory: &isDir), isDir.boolValue else {
-            return CloudSyncResult(
-                status: .unavailable,
-                syncedAt: nowISO,
-                errorMessage: L10n.t(
-                    "云盘同步目录当前不可访问（可能未挂载）",
-                    "Cloud sync folder is currently unavailable (drive may not be mounted)"
-                )
-            )
-        }
-
-        // 2. 防止同步目录与当前数据目录指向同一路径
         let localCanon = localRepository.dataDirectoryURL.standardizedFileURL.resolvingSymlinksInPath()
         let cloudCanon = cloudSyncDirectory.standardizedFileURL.resolvingSymlinksInPath()
         if localCanon == cloudCanon {
             return CloudSyncResult(status: .sameDirectory, syncedAt: nowISO)
         }
 
+        // A change during image transfers or publication restarts the merge from current disk bytes.
+        var wroteLocal = false
+        for _ in 0..<3 {
+            if var result = syncAttempt(
+                localRepository: localRepository, cloudSyncDirectory: cloudSyncDirectory,
+                nowISO: nowISO, beforePublish: beforePublish, wroteLocal: &wroteLocal
+            ) {
+                result.localDidChange = wroteLocal
+                return result
+            }
+        }
+        return CloudSyncResult(
+            status: .error, syncedAt: nowISO, localDidChange: wroteLocal,
+            errorMessage: L10n.t(
+                "另一端正在更新日记，已停止写入以保留新修改。请稍后重试同步。",
+                "The journal kept changing during sync. Writes stopped to protect the newest edits. Try again shortly."
+            )
+        )
+    }
+
+    private struct Snapshot {
+        let data: Data?
+        let object: [String: Any]
+        let mtimeMs: Int64?
+
+        init(at url: URL) throws {
+            data = try CloudSyncService.journalBytes(at: url)
+            if let data {
+                // Check both originals BEFORE a merge helper could drop any malformed rows.
+                _ = try JSONDecoder().decode(JournalDatabase.self, from: data)
+                guard let object = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+                    throw CocoaError(.coderReadCorrupt)
+                }
+                self.object = object
+                mtimeMs = CloudSyncService.fileModificationEpochMillis(url)
+            } else {
+                object = CloudSyncService.emptyDatabaseObject()
+                mtimeMs = nil
+            }
+        }
+    }
+
+    private static func journalBytes(at url: URL) throws -> Data? {
+        do {
+            return try Data(contentsOf: url)
+        } catch let error as CocoaError where error.code == .fileReadNoSuchFile || error.code == .fileNoSuchFile {
+            return nil
+        }
+    }
+
+    private static func isAccessibleDirectory(_ url: URL) -> Bool {
+        var isDir: ObjCBool = false
+        return FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir) && isDir.boolValue
+    }
+
+    /// A nil result asks the caller to reread both journals and retry.
+    private static func syncAttempt(
+        localRepository: JournalRepository, cloudSyncDirectory: URL,
+        nowISO: String, beforePublish: (() throws -> Void)?, wroteLocal: inout Bool
+    ) -> CloudSyncResult? {
+        guard isAccessibleDirectory(cloudSyncDirectory) else {
+            return CloudSyncResult(status: .unavailable, syncedAt: nowISO)
+        }
         let localFileURL = localRepository.journalFileURL
         let remoteFileURL = cloudSyncDirectory.appendingPathComponent("journal.json")
-
-        let localExists = fm.fileExists(atPath: localFileURL.path)
-        let remoteExists = fm.fileExists(atPath: remoteFileURL.path)
-
-        // 3. 读取本地与云端原始 JSON 对象（完整保留未知扩展字段）
-        let localObj: [String: Any]
-        let localMtimeMs: Int64?
-        if localExists {
-            do {
-                let data = try Data(contentsOf: localFileURL)
-                guard let parsed = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-                    return CloudSyncResult(
-                        status: .error,
-                        syncedAt: nowISO,
-                        errorMessage: L10n.t("本地 journal.json 根节点不是有效的 JSON 对象", "Local journal.json root is not a valid JSON object")
-                    )
-                }
-                localObj = parsed
-                localMtimeMs = fileModificationEpochMillis(localFileURL)
-            } catch {
-                return CloudSyncResult(
-                    status: .error,
-                    syncedAt: nowISO,
-                    errorMessage: L10n.t("读取本地 journal.json 失败：\(error.localizedDescription)", "Failed to read local journal.json: \(error.localizedDescription)")
+        let local: Snapshot
+        let remote: Snapshot
+        do {
+            local = try Snapshot(at: localFileURL)
+        } catch {
+            return CloudSyncResult(
+                status: .error, syncedAt: nowISO,
+                errorMessage: L10n.t(
+                    "本地 journal.json 校验失败，未覆盖：\(validationDetail(error))",
+                    "Invalid local journal.json; original kept: \(validationDetail(error))"
                 )
-            }
-        } else {
-            localObj = emptyDatabaseObject()
-            localMtimeMs = nil
+            )
         }
-
-        let remoteObj: [String: Any]
-        let remoteMtimeMs: Int64?
-        if remoteExists {
-            do {
-                let data = try Data(contentsOf: remoteFileURL)
-                guard let parsed = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-                    return CloudSyncResult(
-                        status: .error,
-                        syncedAt: nowISO,
-                        errorMessage: L10n.t("云端 journal.json 根节点不是有效的 JSON 对象", "Cloud journal.json root is not a valid JSON object")
-                    )
-                }
-                remoteObj = parsed
-                remoteMtimeMs = fileModificationEpochMillis(remoteFileURL)
-            } catch {
-                return CloudSyncResult(
-                    status: .error,
-                    syncedAt: nowISO,
-                    errorMessage: L10n.t("读取云端 journal.json 失败：\(error.localizedDescription)", "Failed to read cloud journal.json: \(error.localizedDescription)")
+        do {
+            remote = try Snapshot(at: remoteFileURL)
+        } catch {
+            return CloudSyncResult(
+                status: .error, syncedAt: nowISO,
+                errorMessage: L10n.t(
+                    "云端 journal.json 校验失败，未覆盖：\(validationDetail(error))",
+                    "Invalid cloud journal.json; original kept: \(validationDetail(error))"
                 )
-            }
-        } else {
-            remoteObj = emptyDatabaseObject()
-            remoteMtimeMs = nil
+            )
         }
+        let localExists = local.data != nil
+        let remoteExists = remote.data != nil
 
         // 4. 智能双向合并
         var merge = mergeDatabases(
-            local: localObj,
-            localMtimeMs: localMtimeMs,
-            remote: remoteObj,
-            remoteMtimeMs: remoteMtimeMs,
+            local: local.object,
+            localMtimeMs: local.mtimeMs,
+            remote: remote.object,
+            remoteMtimeMs: remote.mtimeMs,
             localExists: localExists,
             remoteExists: remoteExists
         )
@@ -265,19 +284,21 @@ enum CloudSyncService {
         var transfers = 0
         var mayPublish = true
         let gearOnlyHashes = merge.gearPhotoHashes.subtracting(merge.entryPhotoHashes)
-        // Publish required attachments first so legacy photos never delay the journal write.
+        // Do not hold the journal write lock while hashing or transferring content-addressed images.
         func transferPhotos(_ hashes: Set<String>, requiredForPublication: Bool) {
             for hash in hashes.sorted() {
-                let local = try? localPhotos.verifiedBytes(hash: hash)
-                let remoteOK = cloudPhotos.verifyPhoto(hash: hash)
+                let localOK = verifyPhoto(localPhotos, hash: hash)
+                let remoteOK = verifyPhoto(cloudPhotos, hash: hash)
                 do {
-                    if let local, !remoteOK {
-                        try cloudPhotos.storeVerified(local, hash: hash)
-                        guard cloudPhotos.verifyPhoto(hash: hash) else { throw CocoaError(.fileReadCorruptFile) }
+                    if localOK && !remoteOK {
+                        guard isAccessibleDirectory(cloudSyncDirectory) else { throw CocoaError(.fileNoSuchFile) }
+                        try cloudPhotos.storeVerified(localPhotos.verifiedBytes(hash: hash), hash: hash)
+                        guard verifyPhoto(cloudPhotos, hash: hash) else { throw CocoaError(.fileReadCorruptFile) }
                         transfers += 1
-                    } else if local == nil {
+                    } else if !localOK {
+                        guard remoteOK else { throw CocoaError(.fileReadCorruptFile) }
                         try localPhotos.storeVerified(cloudPhotos.verifiedBytes(hash: hash), hash: hash)
-                        guard localPhotos.verifyPhoto(hash: hash) else { throw CocoaError(.fileReadCorruptFile) }
+                        guard verifyPhoto(localPhotos, hash: hash) else { throw CocoaError(.fileReadCorruptFile) }
                         transfers += 1
                     }
                 } catch {
@@ -296,55 +317,58 @@ enum CloudSyncService {
         let needWriteLocal = merge.localDidChange || (!localExists && remoteExists)
         let needWriteRemote = (merge.remoteDidChange || !remoteExists) && mayPublish
 
-        if needWriteLocal || needWriteRemote {
-            merge.mergedObject["lastSync"] = Date().timeIntervalSinceReferenceDate
-            let mergedData: Data
+        let mergedData: Data?
+        do {
+            if needWriteLocal || needWriteRemote {
+                merge.mergedObject["lastSync"] = Date().timeIntervalSinceReferenceDate
+                let data = try JSONSerialization.data(withJSONObject: merge.mergedObject, options: [.prettyPrinted, .sortedKeys])
+                _ = try JSONDecoder().decode(JournalDatabase.self, from: data)
+                mergedData = data
+            } else {
+                mergedData = nil
+            }
+            try beforePublish?()
+        } catch {
+            return CloudSyncResult(
+                status: .error, syncedAt: nowISO,
+                errorMessage: L10n.t("合并数据校验失败：\(validationDetail(error))", "Merged data validation failed: \(validationDetail(error))")
+            )
+        }
+
+        do {
+            // Check the cloud copy outside the local lock. Only the short local write uses that lock.
+            guard isAccessibleDirectory(cloudSyncDirectory) else { return CloudSyncResult(status: .unavailable, syncedAt: nowISO) }
+            guard try journalBytes(at: remoteFileURL) == remote.data else { return nil }
+            JournalRepository.writeCoordinator.lock()
+            defer { JournalRepository.writeCoordinator.unlock() }
+            guard try journalBytes(at: localFileURL) == local.data else { return nil }
+            if needWriteLocal, let mergedData {
+                if localExists {
+                    try localRepository.createVerifiedBackup(fallbackDatabase: JournalDatabase())
+                    guard try journalBytes(at: localFileURL) == local.data else { return nil }
+                }
+                try JournalRepository.atomicWriteData(mergedData, to: localFileURL)
+                wroteLocal = true
+            }
+        } catch {
+            return CloudSyncResult(
+                status: .error, syncedAt: nowISO,
+                errorMessage: L10n.t("核对或保存日记失败：\(error.localizedDescription)", "Could not check or save the journal: \(error.localizedDescription)")
+            )
+        }
+
+        if needWriteRemote, let mergedData {
             do {
-                mergedData = try JSONSerialization.data(
-                    withJSONObject: merge.mergedObject,
-                    options: [.prettyPrinted, .sortedKeys]
-                )
-                // 回读校验确保生成的 JSON 可被本地 JournalDatabase 正常解码
-                _ = try JSONDecoder().decode(JournalDatabase.self, from: mergedData)
+                // Recheck inside the coordinated write, including changes during local backup/save.
+                guard try publishRemote(mergedData, to: remoteFileURL, expected: remote.data) else { return nil }
             } catch {
                 return CloudSyncResult(
-                    status: .error,
-                    syncedAt: nowISO,
-                    errorMessage: L10n.t("合并数据校验失败：\(error.localizedDescription)", "Merged data validation failed: \(error.localizedDescription)")
+                    status: .unavailable, syncedAt: nowISO,
+                    entriesAdded: merge.entriesAdded, entriesUpdated: merge.entriesUpdated,
+                    entriesDeleted: merge.entriesDeleted, rulesAdded: merge.rulesAdded,
+                    rulesUpdated: merge.rulesUpdated,
+                    errorMessage: L10n.t("写入云盘 journal.json 失败：\(error.localizedDescription)", "Failed to write cloud journal.json: \(error.localizedDescription)")
                 )
-            }
-
-            if needWriteLocal {
-                do {
-                    if localExists {
-                        try localRepository.createVerifiedBackup(fallbackDatabase: JournalDatabase())
-                    }
-                    try JournalRepository.atomicWriteData(mergedData, to: localFileURL)
-                } catch {
-                    return CloudSyncResult(
-                        status: .error,
-                        syncedAt: nowISO,
-                        errorMessage: L10n.t("写入本地 journal.json 失败：\(error.localizedDescription)", "Failed to write local journal.json: \(error.localizedDescription)")
-                    )
-                }
-            }
-
-            if needWriteRemote {
-                do {
-                    try JournalRepository.atomicWriteData(mergedData, to: remoteFileURL)
-                } catch {
-                    return CloudSyncResult(
-                        status: .unavailable,
-                        syncedAt: nowISO,
-                        entriesAdded: merge.entriesAdded,
-                        entriesUpdated: merge.entriesUpdated,
-                        entriesDeleted: merge.entriesDeleted,
-                        rulesAdded: merge.rulesAdded,
-                        rulesUpdated: merge.rulesUpdated,
-                        localDidChange: needWriteLocal,
-                        errorMessage: L10n.t("写入云盘 journal.json 失败：\(error.localizedDescription)", "Failed to write cloud journal.json: \(error.localizedDescription)")
-                    )
-                }
             }
         }
 
@@ -370,12 +394,73 @@ enum CloudSyncService {
             rulesPushed: merge.rulesPushed,
             logosPulled: logoSync.pulled,
             logosPushed: logoSync.pushed,
-            localDidChange: needWriteLocal,
             remoteDidChange: needWriteRemote,
             photoSyncFailures: photoFailures > 0 ? photoFailures : nil,
             logoSyncFailures: logoSync.failed > 0 ? logoSync.failed : nil,
             legacyGearPhotoSyncFailures: legacyGearPhotoFailures > 0 ? legacyGearPhotoFailures : nil
         )
+    }
+
+    private static func publishRemote(_ data: Data, to url: URL, expected: Data?) throws -> Bool {
+        var coordinatorError: NSError?
+        var outcome: Result<Bool, Error> = .failure(CocoaError(.fileWriteUnknown))
+        // Coordination is per device. Separate offline Drive clients do not share a distributed lock.
+        NSFileCoordinator(filePresenter: nil).coordinate(writingItemAt: url, options: .forReplacing, error: &coordinatorError) { target in
+            outcome = Result {
+                guard isAccessibleDirectory(target.deletingLastPathComponent()) else { throw CocoaError(.fileNoSuchFile) }
+                guard try journalBytes(at: target) == expected else { return false }
+                try JournalRepository.atomicWriteData(data, to: target)
+                return true
+            }
+        }
+        if let coordinatorError { throw coordinatorError }
+        return try outcome.get()
+    }
+
+    private static func validationDetail(_ error: Error) -> String {
+        let location: [CodingKey]
+        switch error {
+        case DecodingError.keyNotFound(let key, let context): location = context.codingPath + [key]
+        case DecodingError.typeMismatch(_, let context), DecodingError.valueNotFound(_, let context),
+             DecodingError.dataCorrupted(let context): location = context.codingPath
+        default: return error.localizedDescription
+        }
+        guard !location.isEmpty else { return error.localizedDescription }
+        let path = location.map(\.stringValue).joined(separator: ".")
+        return L10n.t("字段格式错误：\(path)", "Invalid field: \(path)")
+    }
+
+    private static func photoStamp(at url: URL) -> String? {
+        var info = stat()
+        let status = url.withUnsafeFileSystemRepresentation { path in
+            guard let path else { return Int32(-1) }
+            return Darwin.lstat(path, &info)
+        }
+        guard status == 0, info.st_size > 0,
+              (info.st_mode & mode_t(S_IFMT)) == mode_t(S_IFREG) else { return nil }
+        // Inode and ctime invalidate the cache even if a same-size replacement preserves mtime.
+        return "\(info.st_dev):\(info.st_ino):\(info.st_size):" +
+            "\(info.st_mtimespec.tv_sec):\(info.st_mtimespec.tv_nsec):" +
+            "\(info.st_ctimespec.tv_sec):\(info.st_ctimespec.tv_nsec)"
+    }
+
+    private static func verifyPhoto(_ storage: PhotoStorageService, hash: String) -> Bool {
+        guard let url = try? storage.originalURL(hash: hash) else { return false }
+        let key = url as NSURL
+        let stamp = photoStamp(at: url)
+        if let stamp, verifiedPhotoStamps.object(forKey: key) == (stamp as NSString) { return true }
+        guard storage.verifyPhoto(hash: hash) else {
+            verifiedPhotoStamps.removeObject(forKey: key)
+            return false
+        }
+        if let stamp {
+            guard photoStamp(at: url) == stamp else {
+                verifiedPhotoStamps.removeObject(forKey: key)
+                return false
+            }
+            verifiedPhotoStamps.setObject(stamp as NSString, forKey: key)
+        }
+        return true
     }
 
     // MARK: - 纯函数双向 JSON 合并（可独立单元测试）
@@ -388,7 +473,6 @@ enum CloudSyncService {
         localExists: Bool = true,
         remoteExists: Bool = true
     ) -> CloudMergeOutput {
-        var duplicateIDs: [String: String] = [:]
         var output = CloudMergeOutput(mergedObject: [:])
 
         // 1. 合并 deletedEntryIds（取各 id 较新的删除时间戳）
@@ -402,7 +486,7 @@ enum CloudSyncService {
         let remoteDeletedSources = extractStringArray(remote["deletedSourceIDs"])
         let mergedDeletedSources = Array(Set(localDeletedSources).union(remoteDeletedSources)).sorted()
 
-        // 3. 合并 entries（删除墓碑过滤 + id 双向并集 + updatedAt 冲突消解 + 日期与核心器材指纹防重）
+        // 3. Only stable entry IDs identify the same shave; similar gear/date never discards another entry.
         let rawLocalEntries = extractObjectArray(local["entries"])
         let rawRemoteEntries = extractObjectArray(remote["entries"])
 
@@ -436,9 +520,7 @@ enum CloudSyncService {
             }
         }
 
-        // 先合并所有共同 id 与仅本地 id，并建立核心器材指纹索引供跨端不同 id 防重
         var mergedEntriesByID: [String: [String: Any]] = [:]
-        var fingerprintToLocalID: [String: String] = [:]
 
         for (id, localEntry) in survivingLocal {
             if let remoteEntry = survivingRemote[id] {
@@ -460,42 +542,9 @@ enum CloudSyncService {
                     output.entriesPushed += 1
                 }
             }
-            if let fp = coreGearFingerprint(for: mergedEntriesByID[id]!) {
-                if fingerprintToLocalID[fp] == nil {
-                    fingerprintToLocalID[fp] = id
-                }
-            }
         }
 
-        // 处理仅存在于云端的条目：检查是否与本地条目命中「日期 + 核心器材指纹」防重
         for (remoteID, remoteEntry) in survivingRemote where survivingLocal[remoteID] == nil {
-            if let fp = coreGearFingerprint(for: remoteEntry),
-               let matchedLocalID = fingerprintToLocalID[fp],
-               let existingLocal = mergedEntriesByID[matchedLocalID],
-               survivingRemote[matchedLocalID] == nil,
-               areProcessTextsCompatible(existingLocal, remoteEntry) {
-                // 跨端不同 ID 录入了同一场剃须：合并为较新/更完整的一条，并使用确定性主 ID（非 local- 优先，其次字典序较小）确保双端收敛不震荡
-                let (chosen, remoteWon) = resolveEntryConflict(
-                    local: existingLocal,
-                    localMtimeMs: localMtimeMs,
-                    remote: remoteEntry,
-                    remoteMtimeMs: remoteMtimeMs
-                )
-                let canonicalID = pickCanonicalDuplicateID(matchedLocalID, remoteID)
-                duplicateIDs[canonicalID == matchedLocalID ? remoteID : matchedLocalID] = canonicalID
-                var mergedDup = chosen
-                mergedDup["id"] = canonicalID
-                if canonicalID != matchedLocalID {
-                    mergedEntriesByID.removeValue(forKey: matchedLocalID)
-                    fingerprintToLocalID[fp] = canonicalID
-                }
-                mergedEntriesByID[canonicalID] = mergedDup
-                if (remoteWon || canonicalID != matchedLocalID) && !jsonObjectsEqual(existingLocal, mergedDup) {
-                    output.entriesUpdated += 1
-                }
-                continue
-            }
-
             mergedEntriesByID[remoteID] = remoteEntry
             output.entriesAdded += 1
         }
@@ -510,8 +559,18 @@ enum CloudSyncService {
         }
 
         // 4. 合并 overrides（按 key 双向合并 + updatedAt/人工确认优先 + 保留未知字段）
-        let localOverrides = extractObjectMap(local["overrides"])
-        let remoteOverrides = extractObjectMap(remote["overrides"])
+        let localDeletedGear = extractStringMap(local["deletedGearKeys"])
+        let remoteDeletedGear = extractStringMap(remote["deletedGearKeys"])
+        let deletedGearKeys = mergeDeletedEntryMap(local: localDeletedGear, remote: remoteDeletedGear)
+        func survivingOverrides(_ object: Any?) -> [String: [String: Any]] {
+            extractObjectMap(object).filter { key, rule in
+                guard let deleted = deletedGearKeys[key] else { return true }
+                // A legacy rule's file mtime must not resurrect it.
+                return shouldEntryReviveOverTombstone(entry: rule, deletedISO: deleted)
+            }
+        }
+        let localOverrides = survivingOverrides(local["overrides"])
+        let remoteOverrides = survivingOverrides(remote["overrides"])
         var mergedOverrides: [String: [String: Any]] = [:]
         var remoteWonOverrideKeys: Set<String> = []
         var localWonOverrideKeys: Set<String> = []
@@ -563,8 +622,12 @@ enum CloudSyncService {
 
         for key in localPending + remotePending {
             guard seenPending.insert(key).inserted else { continue }
-            let inLocal = localPendingSet.contains(key)
-            let inRemote = remotePendingSet.contains(key)
+            let deletion = (mergedOverrides[key] == nil) ? deletedGearKeys[key] : nil
+            // Inferred gear has no override. Its pending flag may still be intentionally restored
+            // by the device that has seen the latest deletion (for example, after undo).
+            let inLocal = localPendingSet.contains(key) && (deletion == nil || localDeletedGear[key] == deletion)
+            let inRemote = remotePendingSet.contains(key) && (deletion == nil || remoteDeletedGear[key] == deletion)
+            guard inLocal || inRemote else { continue }
             if inLocal && inRemote {
                 mergedPending.append(key)
             } else if inLocal {
@@ -617,17 +680,19 @@ enum CloudSyncService {
         if !mergedDeletedEntries.isEmpty {
             mergedRoot["deletedEntryIds"] = mergedDeletedEntries
         }
+        if !deletedGearKeys.isEmpty {
+            mergedRoot["deletedGearKeys"] = deletedGearKeys
+        }
 
         if local["photoAttachments"] != nil || remote["photoAttachments"] != nil {
             do {
                 func decode(_ root: [String: Any]) throws -> PhotoAttachments {
-                    guard let object = root["photoAttachments"] else { return PhotoAttachments() }
+                    guard let object = root["photoAttachments"], !(object is NSNull) else { return PhotoAttachments() }
                     let value = try JSONDecoder().decode(PhotoAttachments.self, from: JSONSerialization.data(withJSONObject: object, options: .fragmentsAllowed))
                     guard value.version == 1 else { throw CocoaError(.coderReadCorrupt) }
                     return value
                 }
                 var photos = try decode(local).merged(with: decode(remote))
-                for (old, new) in duplicateIDs { photos.moveEntry(from: old, to: new) }
                 if !photos.gearGroups.isEmpty {
                     let db = try JSONDecoder().decode(JournalDatabase.self, from: JSONSerialization.data(withJSONObject: mergedRoot))
                     photos.reconcile(in: db)
@@ -999,6 +1064,11 @@ enum CloudSyncService {
         let winnerHasExplicitTime = SyncTimestamp.parseISO8601EpochMillis(winner["updatedAt"] as? String) != nil
         for (k, v) in loser {
             if k == "updatedAt" { continue }
+            if k == "productAttributes", let other = v as? GearProductAttributes {
+                let primary = winner[k] as? GearProductAttributes ?? [:]
+                winner[k] = primary.merging(other) { current, _ in current }
+                continue
+            }
             if (k == "soapBase" || k == "scentNotes"), winner[k] is NSNull { continue }
             let winnerMissing: Bool
             if let existing = winner[k] {
@@ -1058,76 +1128,6 @@ enum CloudSyncService {
     }
 
     /// 日期 + 核心器材指纹（用于跨端不同 UUID 录入同一场剃须时防重）
-    private static func coreGearFingerprint(for entry: [String: Any]) -> String? {
-        let date = ((entry["date"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !date.isEmpty, let fields = entry["fields"] as? [[String: Any]] else { return nil }
-
-        func norm(_ raw: String) -> String {
-            raw.trimmingCharacters(in: .whitespacesAndNewlines)
-                .lowercased()
-                .components(separatedBy: .whitespacesAndNewlines)
-                .filter { !$0.isEmpty }
-                .joined(separator: " ")
-        }
-
-        var razors: [String] = []
-        var blades: [String] = []
-        var brushes: [String] = []
-        var soaps: [String] = []
-
-        for f in fields {
-            let label = ((f["label"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            let val = norm((f["value"] as? String) ?? "")
-            guard !val.isEmpty, val != "无", val != "-" else { continue }
-            if label == "剃须刀" || (label.hasPrefix("剃须刀") && label.dropFirst(3).allSatisfy(\.isNumber)) {
-                razors.append(val)
-            } else if label == "刀片" || (label.hasPrefix("刀片") && label.dropFirst(2).allSatisfy(\.isNumber)) {
-                blades.append(val)
-            } else if label == "剃须刷" {
-                brushes.append(val)
-            } else if label == "剃须皂" {
-                soaps.append(val)
-            }
-        }
-
-        let nonEmptyGroups = [!razors.isEmpty, !blades.isEmpty, !brushes.isEmpty, !soaps.isEmpty].filter { $0 }.count
-        guard nonEmptyGroups >= 2 else { return nil }
-
-        let canonical = [
-            date,
-            razors.sorted().joined(separator: "+"),
-            blades.sorted().joined(separator: "+"),
-            brushes.sorted().joined(separator: "+"),
-            soaps.sorted().joined(separator: "+")
-        ].joined(separator: "\u{1F}")
-        return StableHash.fnv1a64Hex(canonical)
-    }
-
-    private static func extractProcessText(_ entry: [String: Any]) -> String {
-        guard let fields = entry["fields"] as? [[String: Any]] else { return "" }
-        for f in fields {
-            if ((f["label"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)) == "过程" {
-                return ((f["value"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            }
-        }
-        return ""
-    }
-
-    private static func areProcessTextsCompatible(_ a: [String: Any], _ b: [String: Any]) -> Bool {
-        let pa = extractProcessText(a)
-        let pb = extractProcessText(b)
-        return pa.isEmpty || pb.isEmpty || pa == pb
-    }
-
-    private static func pickCanonicalDuplicateID(_ a: String, _ b: String) -> String {
-        let aLocal = a.hasPrefix("local-")
-        let bLocal = b.hasPrefix("local-")
-        if aLocal != bLocal {
-            return aLocal ? b : a
-        }
-        return min(a, b)
-    }
-
     private static func mergeHistoryArrays(local: [Any], remote: [Any]) -> [Any] {
         var result: [Any] = []
         var seen: Set<String> = []
@@ -1186,6 +1186,8 @@ enum CloudSyncService {
         if (b["deletedSourceIDs"] as? [Any])?.isEmpty == true { b.removeValue(forKey: "deletedSourceIDs") }
         if (a["deletedEntryIds"] as? [String: Any])?.isEmpty == true { a.removeValue(forKey: "deletedEntryIds") }
         if (b["deletedEntryIds"] as? [String: Any])?.isEmpty == true { b.removeValue(forKey: "deletedEntryIds") }
+        if (a["deletedGearKeys"] as? [String: Any])?.isEmpty == true { a.removeValue(forKey: "deletedGearKeys") }
+        if (b["deletedGearKeys"] as? [String: Any])?.isEmpty == true { b.removeValue(forKey: "deletedGearKeys") }
         return jsonObjectsEqual(a, b)
     }
 }

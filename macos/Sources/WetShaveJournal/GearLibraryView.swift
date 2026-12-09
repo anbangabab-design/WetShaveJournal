@@ -48,6 +48,7 @@ struct GearLibraryView: View {
 
     // 通用状态筛选
     @State private var filterStatus: GearStatus? = nil
+    @State private var productFilters: [GearProductField: String] = [:]
 
     @State private var editingItem: GearItem? = nil
     @State private var itemToDelete: GearItem? = nil
@@ -82,12 +83,20 @@ struct GearLibraryView: View {
             || filterBadgerBand != nil
             || filterKnotShape != nil
             || filterSampleOnly
+            || !productFilters.isEmpty
     }
 
     private var filteredItems: [GearItem] {
         rawItems.filter { item in
             if onlyPending && !item.isPending { return false }
             if let st = filterStatus, item.status != st { return false }
+            for (field, value) in productFilters {
+                if field == .linkedSoap {
+                    if (item.linkedSoapKey != nil) != (value == "linked") { return false }
+                } else if !item.productValues(field).contains(value) {
+                    return false
+                }
+            }
 
             if selectedCategory == .razor {
                 if let rt = filterRazorType, item.razorType != rt { return false }
@@ -120,6 +129,13 @@ struct GearLibraryView: View {
                 || item.model.lowercased().contains(q)
                 || (item.handleBrand?.lowercased().contains(q) ?? false)
                 || matMatch
+                || (item.soapBase?.localizedCaseInsensitiveContains(q) ?? false)
+                || (item.scentNotes?.localizedCaseInsensitiveContains(q) ?? false)
+                || GearProductField.fields(for: selectedCategory).filter { $0 != .linkedSoap }.contains { field in
+                    item.productValues(field).contains {
+                        $0.localizedCaseInsensitiveContains(q) || field.display($0).localizedCaseInsensitiveContains(q)
+                    }
+                }
                 || (item.gapOrSpec?.lowercased().contains(q) ?? false)
                 || (item.notes?.lowercased().contains(q) ?? false)
         }
@@ -254,7 +270,7 @@ struct GearLibraryView: View {
                         Button {
                             showMetadataReview = true
                         } label: {
-                            Label(L10n.t("补全皂基与香调", "Fill Soap Base & Scent Notes"), systemImage: "text.badge.plus")
+                            Label(L10n.t("补全缺失属性", "Fill Missing Attributes"), systemImage: "text.badge.plus")
                         }
                         .buttonStyle(.bordered)
                         .disabled(store.isReadOnlyProtected)
@@ -329,6 +345,10 @@ struct GearLibraryView: View {
                                     isOn: $filterSampleOnly,
                                     activeColor: ShaveTheme.slate
                                 )
+                            }
+
+                            ForEach(GearProductField.fields(for: selectedCategory)) { field in
+                                productFilter(field)
                             }
 
                             if selectedCategory == .razor {
@@ -563,8 +583,9 @@ struct GearLibraryView: View {
                 .environmentObject(store)
         }
         .sheet(isPresented: $showMetadataReview) {
+            let soaps = selectedCategory == .afterShave ? store.gearItems(for: .soap) : []
             GearMetadataReviewSheet(targets: rawItems.compactMap {
-                GearMetadataTarget(item: $0, in: store.database, requesting: Set(GearMetadataField.allCases))
+                GearMetadataTarget(item: $0, in: store.database, requesting: Set(GearMetadataField.allCases), soaps: soaps)
             })
             .environmentObject(store)
         }
@@ -601,7 +622,37 @@ struct GearLibraryView: View {
         .controlSize(.small)
     }
 
+    private func productFilter(_ field: GearProductField) -> some View {
+        let values = if field == .ingredients {
+            Set(rawItems.flatMap { $0.productValues(field) }).sorted(by: { $0.localizedStandardCompare($1) == .orderedAscending })
+        } else if field == .linkedSoap {
+            ["linked", "unlinked"]
+        } else {
+            field.options
+        }
+        let selected = productFilters[field]
+        return Menu {
+            Button(L10n.t("全部", "All")) { productFilters[field] = nil }
+            ForEach(values, id: \.self) { value in
+                Button(productFilterLabel(field, value: value)) { productFilters[field] = value }
+            }
+        } label: {
+            FilterChipLabel(title: selected.map { productFilterLabel(field, value: $0) } ?? field.label,
+                            active: selected != nil)
+        }
+        .menuStyle(.borderlessButton)
+        .disabled(values.isEmpty)
+    }
+
+    private func productFilterLabel(_ field: GearProductField, value: String) -> String {
+        if field == .linkedSoap {
+            return value == "linked" ? L10n.t("已关联", "Linked") : L10n.t("未关联", "Unlinked")
+        }
+        return field.display(value)
+    }
+
     private func resetCategoryFilters() {
+        productFilters.removeAll()
         filterRazorType = nil
         filterAdjustableOnly = false
         filterSlantOnly = false

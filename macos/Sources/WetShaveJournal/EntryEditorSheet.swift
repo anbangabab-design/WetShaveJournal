@@ -30,7 +30,6 @@ struct EntryEditorSheet: View {
     @State private var photoStatusMessage: String? = nil
     @State private var photoStatusIsError: Bool = false
     @State private var photoStatusIsWarning: Bool = false
-    @State private var pasteEventMonitor: Any? = nil
     @State private var lightboxPresentation: PhotoLightboxPresentation? = nil
 
     @State private var date: Date = Date()
@@ -60,8 +59,54 @@ struct EntryEditorSheet: View {
     @State private var saveErrorMessage: String? = nil
     @State private var selectedGearBindings: [GearCategory: (text: String, item: GearItem)] = [:]
 
+    @State private var appliedRazorText = ""
+
+    private func selectedGear(_ category: GearCategory, text: String) -> GearItem? {
+        if let bound = selectedGearBindings[category], bound.text == text { return bound.item }
+        return GearCatalogService.matchingItem(text, in: store.gearItems(for: category))
+    }
+
+    private var razorType: RazorType? {
+        let text = razor.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return nil }
+        return selectedGear(.razor, text: text)?.razorType ?? RazorType(rawValue: text)
+            ?? GearKnowledgeBase.inferRazorType(from: text) ?? .other
+    }
+
     private var isAdjustableRazor: Bool {
-        store.isRazorAdjustable(razor)
+        selectedGear(.razor, text: razor)?.isAdjustable ?? store.isRazorAdjustable(razor)
+    }
+
+    private var preferredAftershaves: [String] {
+        guard let selectedSoap = selectedGear(.soap, text: soap) else { return [] }
+        return GearCatalogService.matchingAftershaves(for: selectedSoap, in: store.gearItems(for: .afterShave)).map(\.id)
+    }
+
+    private func commitRazorChange() {
+        let text = GearKnowledgeBase.normalizeKey(razor)
+        guard text != appliedRazorText else { return }
+        appliedRazorText = text
+        synchronizeRazorEquipment()
+    }
+
+    private func synchronizeRazorEquipment() {
+        let required = razorType?.matchingBladeType
+        let currentBlade = selectedGear(.blade, text: bladeBase)?.bladeType
+            ?? GearKnowledgeBase.inferBladeType(from: bladeBase)
+        if razorType == .straight || (required != nil && currentBlade != required) {
+            bladeBase = ""
+            bladeUseCount = 1
+            selectedGearBindings[.blade] = nil
+        }
+        if !isAdjustableRazor { selectedPasses = selectedPasses.mapValues { _ in "" } }
+    }
+
+    private func setLathering(_ method: LatheringMethod) {
+        latheringMode = method
+        if method != .bowl {
+            bowlName = ""
+            selectedGearBindings[.bowl] = nil
+        }
     }
 
     var body: some View {
@@ -180,10 +225,10 @@ struct EntryEditorSheet: View {
                minHeight: 340, idealHeight: min(760, (NSScreen.main?.visibleFrame.height ?? 840) - 100), maxHeight: .infinity)
         .onAppear {
             loadInitialValues()
-            installPasteMonitor()
+            appliedRazorText = GearKnowledgeBase.normalizeKey(razor)
         }
-        .onDisappear {
-            removePasteMonitor()
+        .background {
+            PhotoKeyEventScope { event in handlePhotoPasteKey(event) }
         }
         .sheet(item: $lightboxPresentation) { presentation in
             PhotoLightboxView(presentation: presentation)
@@ -228,44 +273,49 @@ struct EntryEditorSheet: View {
                 category: .razor,
                 text: $razor,
                 placeholder: L10n.t("搜索或输入剃须刀...", "Search or enter razor..."),
+                onEditingEnded: commitRazorChange,
                 onSelectItem: { selected, inserted in
                     selectedGearBindings[.razor] = (inserted, selected)
+                    commitRazorChange()
                 }
             )
 
-            VStack(alignment: .leading, spacing: 8) {
-                GearAutocompleteField(
-                    title: GearCategory.blade.singularName,
-                    category: .blade,
-                    text: $bladeBase,
-                    placeholder: L10n.t("搜索或输入刀片...", "Search or enter blade..."),
-                    onSelectItem: { selected, inserted in
-                        selectedGearBindings[.blade] = (inserted, selected)
-                        bladeUseCount = store.suggestedNextUseCount(forBlade: inserted)
-                    }
-                )
+            if razorType?.requiresBlade != false {
+                VStack(alignment: .leading, spacing: 8) {
+                    GearAutocompleteField(
+                        title: GearCategory.blade.singularName,
+                        category: .blade,
+                        text: $bladeBase,
+                        placeholder: L10n.t("搜索或输入刀片...", "Search or enter blade..."),
+                        requiredBladeType: razorType?.matchingBladeType,
+                        onSelectItem: { selected, inserted in
+                            selectedGearBindings[.blade] = (inserted, selected)
+                            bladeUseCount = store.suggestedNextUseCount(forBlade: inserted)
+                        }
+                    )
 
-                HStack(spacing: 12) {
-                    Text(L10n.t("使用次数", "Use Count"))
-                        .font(.system(size: 12.5))
-                        .foregroundStyle(.secondary)
-
-                    Stepper(value: $bladeUseCount, in: 1...50) {
-                        Text(L10n.isEnglish ? L10n.ordinal(bladeUseCount) : "第 \(bladeUseCount) 次 (\(L10n.ordinal(bladeUseCount)))")
-                            .font(.system(size: 13.5, weight: .semibold, design: .monospaced))
-                            .foregroundStyle(ShaveTheme.accent)
-                    }
-
-                    Button {
-                        bladeUseCount = 1
-                    } label: {
-                        Label(L10n.t("换新刀片 (1st)", "Fresh Blade (1st)"), systemImage: "arrow.counterclockwise")
+                    HStack(spacing: 12) {
+                        Text(L10n.t("使用次数", "Use Count"))
                             .font(.system(size: 12.5))
+                            .foregroundStyle(.secondary)
+
+                        Stepper(value: $bladeUseCount, in: 1...50) {
+                            Text(L10n.isEnglish ? L10n.ordinal(bladeUseCount) : "第 \(bladeUseCount) 次 (\(L10n.ordinal(bladeUseCount)))")
+                                .font(.system(size: 13.5, weight: .semibold, design: .monospaced))
+                                .foregroundStyle(ShaveTheme.accent)
+                        }
+
+                        Button {
+                            bladeUseCount = 1
+                        } label: {
+                            Label(L10n.t("换新刀片 (1st)", "Fresh Blade (1st)"), systemImage: "arrow.counterclockwise")
+                                .font(.system(size: 12.5))
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
                     }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
+                    .padding(.leading, 2)
                 }
-                .padding(.leading, 2)
             }
 
             GearAutocompleteField(
@@ -289,7 +339,13 @@ struct EntryEditorSheet: View {
             GearAutocompleteField(
                 title: GearCategory.bowl.singularName,
                 category: .bowl,
-                text: $bowlName,
+                text: Binding(
+                    get: { bowlName },
+                    set: { value in
+                        bowlName = value
+                        if !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { latheringMode = .bowl }
+                    }
+                ),
                 placeholder: optionalBowl ? L10n.t("脸起/手起可留空", "Optional for face or hand lather") : L10n.t("选填...", "Optional..."),
                 onSelectItem: { selected, inserted in
                     selectedGearBindings[.bowl] = (inserted, selected)
@@ -297,9 +353,13 @@ struct EntryEditorSheet: View {
             )
             .opacity(optionalBowl ? 0.72 : 1)
             methodChoices(L10n.t("取皂方式", "Loading"), options: SoapLoadingMethod.allCases,
-                          selection: $loadingMethod, label: { $0.displayName })
+                          selection: Binding(get: { loadingMethod }, set: {
+                              loadingMethod = $0
+                              if $0 == .scoop { latheringMode = .bowl }
+                          }), label: { $0.displayName })
             methodChoices(L10n.t("起泡方式", "Lathering"), options: LatheringMethod.allCases,
-                          selection: $latheringMode, label: { $0.shortDisplayName })
+                          selection: Binding(get: { latheringMode }, set: setLathering),
+                          label: { $0.shortDisplayName })
         }
     }
 
@@ -337,6 +397,7 @@ struct EntryEditorSheet: View {
                 category: .afterShave,
                 text: $afterShave,
                 placeholder: L10n.t("选填...", "Optional..."),
+                preferredIDs: preferredAftershaves,
                 onSelectItem: { selected, inserted in
                     selectedGearBindings[.afterShave] = (inserted, selected)
                 }
@@ -535,8 +596,8 @@ struct EntryEditorSheet: View {
                     }
 
                     Text(L10n.t(
-                        "保存时生成 2048px 优化副本入库 · 移除仅撤引用不删原文件 · 点击缩略图打开灯箱",
-                        "Saves 2048px optimized copies on submit · Removing only detaches the reference · Click thumbnail for Lightbox"
+                        "入库照片为最长边 2048 px 的 JPEG 副本。高分辨率原片请另存；移除仅解除关联。",
+                        "The library stores JPEG copies up to 2048 px on the long edge. Keep your high-resolution originals separately. Removing an attachment only unlinks it."
                     ))
                     .font(.system(size: 11))
                     .foregroundStyle(.tertiary)
@@ -657,7 +718,7 @@ struct EntryEditorSheet: View {
                 }
                 .buttonStyle(.plain)
                 .padding(5)
-                .help(L10n.t("移除附件（仅撤引用不删原文件）", "Remove attachment (keeps original file)"))
+                .help(L10n.t("移除附件（保留库中的 JPEG 副本）", "Remove attachment (keeps the library JPEG)"))
             }
 
             HStack(spacing: 4) {
@@ -737,26 +798,13 @@ struct EntryEditorSheet: View {
         }
     }
 
-    private func installPasteMonitor() {
-        removePasteMonitor()
-        pasteEventMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
-            guard lightboxPresentation == nil else { return event }
-            let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
-            if flags == [.command],
-               event.charactersIgnoringModifiers?.lowercased() == "v",
-               PhotoInputHelper.hasClipboardImageWithoutPlainText() {
-                _ = pastePhotosFromClipboard(showEmptyHint: false)
-                return nil
-            }
-            return event
-        }
-    }
-
-    private func removePasteMonitor() {
-        if let monitor = pasteEventMonitor {
-            NSEvent.removeMonitor(monitor)
-            pasteEventMonitor = nil
-        }
+    private func handlePhotoPasteKey(_ event: NSEvent) -> NSEvent? {
+        guard lightboxPresentation == nil, !isImportingPhotos,
+              event.modifierFlags.intersection(.deviceIndependentFlagsMask) == [.command],
+              event.charactersIgnoringModifiers?.lowercased() == "v",
+              PhotoInputHelper.hasClipboardImageWithoutPlainText(),
+              pastePhotosFromClipboard(showEmptyHint: false) else { return event }
+        return nil
     }
 
     private func pickPhotoFiles() {
@@ -882,11 +930,17 @@ struct EntryEditorSheet: View {
             }
             if let v = parsed.brush { brush = v }
             if let v = parsed.soap { soap = v }
-            if let v = parsed.bowl { bowlName = v }
+            if let v = parsed.bowl {
+                bowlName = v
+                if !v.isEmpty { latheringMode = .bowl }
+            }
             if let v = parsed.preShave { preShave = v }
             if let v = parsed.afterShave { afterShave = v }
-            if let m = parsed.loadingMethod { loadingMethod = m }
-            if let l = parsed.latheringMethod { latheringMode = l }
+            if let m = parsed.loadingMethod {
+                loadingMethod = m
+                if m == .scoop { latheringMode = .bowl }
+            }
+            if let l = parsed.latheringMethod { setLathering(l) }
             if let h = parsed.hotTowel { hotTowel = h }
             if let a = parsed.afterShower { afterShower = a }
             if let al = parsed.useAlum { useAlum = al }
@@ -899,6 +953,8 @@ struct EntryEditorSheet: View {
             if let i = parsed.irritation { irritation = i }
             if let n = parsed.note { processNote = n }
 
+            appliedRazorText = GearKnowledgeBase.normalizeKey(razor)
+            synchronizeRazorEquipment()
             naturalStatusIsError = false
             naturalStatusMessage = L10n.t("AI 已解析并填入表单，请核对后保存", "Parsed and filled form — please review before saving.")
         } catch {
@@ -993,6 +1049,7 @@ struct EntryEditorSheet: View {
     }
 
     private func saveEntry() {
+        commitRazorChange()
         saveErrorMessage = nil
         let dateStr = JournalDateFormatter.isoDay.string(from: date)
         let bladeValue: String = {
@@ -1083,10 +1140,12 @@ struct GearAutocompleteField: View {
     let category: GearCategory
     @Binding var text: String
     var placeholder: String
+    var requiredBladeType: BladeType? = nil
+    var preferredIDs: [String] = []
+    var onEditingEnded: (() -> Void)? = nil
     var onSelectItem: ((GearItem, String) -> Void)? = nil
 
     @State private var isExpanded: Bool = false
-    @State private var isHoveringDropdown: Bool = false
     @State private var menuSort: GearSortMode = .usageCount
     @State private var showQuickCreateAlert: Bool = false
     @State private var newItemName: String = ""
@@ -1095,11 +1154,27 @@ struct GearAutocompleteField: View {
     @FocusState private var isFocused: Bool
 
     private var candidates: [GearItem] {
-        Array(store.searchCandidates(for: category, query: text).prefix(8))
+        let matches = GearCatalogService.searchCandidates(in: allItems, query: text)
+        let first = preferredIDs.compactMap { id in matches.first { $0.id == id } }
+        return Array((first + matches.filter { !preferredIDs.contains($0.id) }).prefix(8))
     }
 
     private var allItems: [GearItem] {
-        store.gearItems(for: category)
+        let items = store.gearItems(for: category)
+        guard let requiredBladeType else { return items }
+        return items.filter { $0.bladeType == requiredBladeType }
+    }
+
+    private func closeSuggestions() {
+        isExpanded = false
+        isFocused = false
+    }
+
+    private func select(_ item: GearItem) {
+        let inserted = GearCatalogService.autocompleteInsertText(for: item, in: store.gearItems(for: category))
+        text = inserted
+        onSelectItem?(item, inserted)
+        closeSuggestions()
     }
 
     var body: some View {
@@ -1121,17 +1196,24 @@ struct GearAutocompleteField: View {
                         .onChange(of: isFocused) { _, focused in
                             if focused {
                                 isExpanded = true
-                            } else if !isHoveringDropdown {
+                            } else {
                                 isExpanded = false
+                                onEditingEnded?()
                             }
                         }
+                        .onSubmit { closeSuggestions() }
                     if !text.isEmpty {
-                        Button { text = "" } label: {
+                        Button {
+                            closeSuggestions()
+                            text = ""
+                            onEditingEnded?()
+                        } label: {
                             Image(systemName: "xmark.circle.fill")
                                 .font(.system(size: 13))
                                 .foregroundStyle(.tertiary)
                         }
                         .buttonStyle(.plain)
+                        .accessibilityLabel(L10n.t("清空\(title)", "Clear \(title)"))
                     }
                 }
                 .padding(.horizontal, 11)
@@ -1146,13 +1228,11 @@ struct GearAutocompleteField: View {
                 )
 
                 Menu {
-                    GearChoiceMenu(items: allItems, sort: $menuSort) { item in
-                        let inserted = GearCatalogService.autocompleteInsertText(for: item, in: allItems)
-                        text = inserted
-                        isExpanded = false
-                        isFocused = false
-                        onSelectItem?(item, inserted)
+                    if let first = preferredIDs.first, let item = allItems.first(where: { $0.id == first }) {
+                        Button(item.canonicalDisplayName) { select(item) }
+                        Divider()
                     }
+                    GearChoiceMenu(items: allItems, sort: $menuSort, onSelect: select)
                     Divider()
                     Button(L10n.t("新建\(title)…", "New \(title)…")) {
                         quickCreateError = nil
@@ -1173,16 +1253,12 @@ struct GearAutocompleteField: View {
                 .help(L10n.t("从器材库下拉选择", "Select from Gear Library"))
             }
 
-            if isExpanded && !candidates.isEmpty && (isFocused || isHoveringDropdown) {
+            let suggestions = isExpanded && isFocused ? candidates : []
+            if !suggestions.isEmpty {
                 VStack(alignment: .leading, spacing: 0) {
-                    ForEach(candidates) { item in
+                    ForEach(suggestions) { item in
                         Button {
-                            let inserted = GearCatalogService.autocompleteInsertText(for: item, in: allItems)
-                            text = inserted
-                            isHoveringDropdown = false
-                            isExpanded = false
-                            isFocused = false
-                            onSelectItem?(item, inserted)
+                            select(item)
                         } label: {
                             HStack(spacing: 8) {
                                 BrandAvatarView(brand: item.brand, size: 22, maxWidth: 30, category: category)
@@ -1218,7 +1294,7 @@ struct GearAutocompleteField: View {
                             .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
-                        if item.id != candidates.last?.id {
+                        if item.id != suggestions.last?.id {
                             Divider().padding(.leading, 11)
                         }
                     }
@@ -1232,12 +1308,11 @@ struct GearAutocompleteField: View {
                         .stroke(ShaveTheme.cardBorder(scheme), lineWidth: 1)
                 )
                 .shadow(color: .black.opacity(0.08), radius: 8, y: 4)
-                .onHover { hovering in
-                    isHoveringDropdown = hovering
-                    if !hovering && !isFocused {
-                        isExpanded = false
-                    }
-                }
+            }
+        }
+        .background {
+            if isFocused && isExpanded {
+                GearSuggestionEventMonitor(onDismiss: closeSuggestions)
             }
         }
         .sheet(isPresented: $showQuickCreateAlert) {
@@ -1263,9 +1338,10 @@ struct GearAutocompleteField: View {
                         quickCreateError = nil
                         let trimmed = newItemName.trimmingCharacters(in: .whitespacesAndNewlines)
                         guard !trimmed.isEmpty else { return }
-                        switch store.createQuickGear(category: category, name: trimmed, brand: newItemBrand) {
+                        switch store.createQuickGear(category: category, name: trimmed, brand: newItemBrand, bladeType: requiredBladeType) {
                         case .success(let ov):
                             text = ov.name
+                            onEditingEnded?()
                             showQuickCreateAlert = false
                         case .failure(let error):
                             quickCreateError = error.localizedDescription
@@ -1279,5 +1355,36 @@ struct GearAutocompleteField: View {
             .padding(22)
             .frame(width: 380)
         }
+    }
+}
+
+private struct GearSuggestionEventMonitor: NSViewRepresentable {
+    let onDismiss: () -> Void
+
+    func makeNSView(context: Context) -> MonitorView { MonitorView() }
+
+    func updateNSView(_ view: MonitorView, context: Context) {
+        view.onDismiss = onDismiss
+        if view.monitor == nil {
+            view.monitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .keyDown]) { [weak view] event in
+                guard let view, let window = view.window, event.window === window else { return event }
+                if event.type == .keyDown {
+                    guard event.keyCode == 53 else { return event }
+                    view.onDismiss?()
+                    return nil
+                }
+                if !view.bounds.contains(view.convert(event.locationInWindow, from: nil)) { view.onDismiss?() }
+                return event
+            }
+        }
+    }
+
+    static func dismantleNSView(_ view: MonitorView, coordinator: ()) {
+        if let monitor = view.monitor { NSEvent.removeMonitor(monitor) }
+    }
+
+    final class MonitorView: NSView {
+        var onDismiss: (() -> Void)?
+        var monitor: Any?
     }
 }

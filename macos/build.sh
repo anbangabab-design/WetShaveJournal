@@ -2,38 +2,118 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
-VERSION="1.5.1"
-BUNDLE_SHORT_VERSION="$(cut -d. -f1-3 <<< "$VERSION")"
-BUILD_NUM="34"
+VERSION="1.5.1.2"
+if [[ "$VERSION" =~ ^([0-9]+\.[0-9]+\.[0-9]+)(\.[0-9]+)?$ ]]; then
+  BUNDLE_SHORT_VERSION="${BASH_REMATCH[1]}"
+else
+  printf 'Invalid app release version: %s\n' "$VERSION" >&2
+  exit 64
+fi
+BUILD_NUM="37"
 APP_NAME="WetShaveJournal"
 ARCH_TAG="arm64"
-STAGE_DIR="/tmp/WetShaveJournal_stage"
-DMG_STAGE_DIR="/tmp/WetShaveJournal_dmg_stage"
-APP="${STAGE_DIR}/${APP_NAME}.app"
 SYS_APP="/Applications/${APP_NAME}.app"
+
+INSTALL=0
+case "${1:-}" in
+  "") : ;;
+  --install) INSTALL=1 ;;
+  -h|--help) printf '%s\n' "Usage: bash build.sh [--install]" "Default: package only; --install additionally replaces ${SYS_APP} after verification."; exit 0 ;;
+  *) printf 'Unknown argument: %s\n' "$1" >&2; exit 64 ;;
+esac
+if [ "$#" -gt 1 ] || { [ "$INSTALL" -eq 1 ] && [ "${WSJ_SKIP_INSTALL:-0}" = "1" ]; }; then
+  printf '%s\n' "Invalid arguments or --install conflicts with WSJ_SKIP_INSTALL=1." >&2
+  exit 64
+fi
+
+TEMP_BASE="${TMPDIR:-/tmp}"
+WORK_ROOT="$(mktemp -d "${TEMP_BASE%/}/wsj-build.XXXXXXXX")"
+STAGE_DIR="$WORK_ROOT/app"
+DMG_STAGE_DIR="$WORK_ROOT/dmg"
+APP="$STAGE_DIR/${APP_NAME}.app"
+OUTPUT_LOCK=""
+RELEASE_LOCK=""
+cleanup() {
+  if [ -n "$RELEASE_LOCK" ]; then rmdir "$RELEASE_LOCK" || true; fi
+  if [ -n "$OUTPUT_LOCK" ]; then rmdir "$OUTPUT_LOCK" || true; fi
+  rm -rf "$WORK_ROOT"
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+# Copy and verify on the destination volume before moving an existing app.
+# In case replacement (or interruption) fails, restore the previous app or
+# keep its verified path visible for manual recovery. Never overwrite twice.
+publish_app_copy() (
+  set -e
+  local source="$1" destination="$2" staging previous candidate lock lock_acquired=0 committed=0
+  if [ -L "$destination" ] || { [ -e "$destination" ] && [ ! -d "$destination" ]; }; then
+    printf 'Refusing to replace unexpected path: %s\n' "$destination" >&2
+    return 1
+  fi
+  staging="$(mktemp -d "$(dirname "$destination")/.${APP_NAME}.replace.XXXXXXXX")"
+  previous="$staging/previous.app"
+  candidate="$staging/${APP_NAME}.app"
+  lock="${destination}.replace-lock"
+  finish_replacement() {
+    if [ "$committed" -eq 0 ] && [ -d "$previous" ]; then
+      if [ ! -e "$destination" ] && [ ! -L "$destination" ] && mv -h "$previous" "$destination"; then
+        printf 'Replacement interrupted; previous app restored at %s\n' "$destination" >&2
+      else
+        printf 'Previous app retained for recovery: %s\n' "$previous" >&2
+      fi
+    fi
+    if [ "$committed" -eq 1 ] || [ ! -d "$previous" ]; then rm -rf "$staging" || true; fi
+    if [ "$lock_acquired" -eq 1 ]; then rmdir "$lock" || true; fi
+  }
+  trap finish_replacement EXIT
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+  if ! mkdir "$lock"; then
+    printf 'Another process is replacing %s; left it untouched.\n' "$destination" >&2
+    return 1
+  fi
+  lock_acquired=1
+  ditto "$source" "$candidate" || return 1
+  codesign --verify --deep --strict "$candidate" || return 1
+  if [ "$(plutil -extract WSJReleaseVersion raw "$candidate/Contents/Info.plist")" != "$VERSION" ] ||
+     [ "$(plutil -extract CFBundleVersion raw "$candidate/Contents/Info.plist")" != "$BUILD_NUM" ]; then
+    printf 'Refusing to install an unexpected app version: %s\n' "$candidate" >&2
+    return 1
+  fi
+  if [ -L "$destination" ] || { [ -e "$destination" ] && [ ! -d "$destination" ]; }; then
+    printf 'Unexpected path during replacement: %s\n' "$destination" >&2
+    return 1
+  fi
+  if [ -d "$destination" ]; then mv -h "$destination" "$previous" || return 1; fi
+  mv -h "$candidate" "$destination" || return 1
+  committed=1
+)
 DRIVE_BACKUP_DIR="$(dirname "$(dirname "$SCRIPT_DIR")")/Backup"
 if [ ! -d "$DRIVE_BACKUP_DIR" ]; then
   DRIVE_BACKUP_DIR="$(dirname "$SCRIPT_DIR")/WetShaveJournal_Backup"
 fi
-if [ -d "$DRIVE_BACKUP_DIR" ]; then
+if [ -n "${WSJ_DATA_DIR:-}" ]; then
+  OUTPUT_APP_DIR="${WSJ_OUTPUT_APP_DIR:-$WSJ_DATA_DIR}"
+  OUTPUT_REL_DIR="${WSJ_OUTPUT_REL_DIR:-$WSJ_DATA_DIR}"
+elif [ -d "$DRIVE_BACKUP_DIR" ]; then
   OUTPUT_APP_DIR="${WSJ_OUTPUT_APP_DIR:-$DRIVE_BACKUP_DIR/App}"
   OUTPUT_REL_DIR="${WSJ_OUTPUT_REL_DIR:-$DRIVE_BACKUP_DIR/Releases}"
 else
-  FALLBACK_DIR="${WSJ_DATA_DIR:-$HOME/Library/Application Support/WetShaveJournal}"
+  FALLBACK_DIR="$HOME/Library/Application Support/WetShaveJournal"
   OUTPUT_APP_DIR="${WSJ_OUTPUT_APP_DIR:-$FALLBACK_DIR}"
   OUTPUT_REL_DIR="${WSJ_OUTPUT_REL_DIR:-$FALLBACK_DIR}"
 fi
-TMP_BIN="/tmp/WetShaveJournal_build"
-TMP_UPDATER_BIN="/tmp/WetShaveJournalUpdater_build"
-TMP_CACHE="/tmp/swift_module_cache"
+TMP_BIN="$WORK_ROOT/WetShaveJournal"
+TMP_UPDATER_BIN="$WORK_ROOT/WetShaveJournalUpdater"
+TMP_CACHE="$WORK_ROOT/swift-module-cache"
 SDK_PATH="${WSJ_SDK_PATH:-$(xcrun --show-sdk-path)}"
 
 # 可选正式发布签名/公证环境变量（本地默认走 ad-hoc 签名，绝不伪造 Developer ID 状态）：
 #   WSJ_APP_SIGN_IDENTITY="Developer ID Application: ..."
-#   WSJ_PKG_SIGN_IDENTITY="Developer ID Installer: ..."
 #   WSJ_NOTARY_PROFILE="AC_PASSWORD_PROFILE"
 APP_SIGN_IDENTITY="${WSJ_APP_SIGN_IDENTITY:--}"
-PKG_SIGN_IDENTITY="${WSJ_PKG_SIGN_IDENTITY:-}"
 NOTARY_PROFILE="${WSJ_NOTARY_PROFILE:-}"
 
 # Workspace runners may already sandbox the compiler and reject a nested Swift macro sandbox.
@@ -43,7 +123,6 @@ if [ "${WSJ_SWIFT_DISABLE_PLUGIN_SANDBOX:-0}" = "1" ]; then
 fi
 
 mkdir -p "$TMP_CACHE"
-rm -rf "$STAGE_DIR"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Helpers" "$APP/Contents/Resources"
 
 echo "[1/5] Compiling WetShaveJournal v${VERSION} (Build ${BUILD_NUM}) & Updater Helper..."
@@ -70,6 +149,7 @@ cp "$TMP_UPDATER_BIN" "$APP/Contents/Helpers/WetShaveJournalUpdater"
 chmod +x "$APP/Contents/Helpers/WetShaveJournalUpdater"
 cp "$SCRIPT_DIR/Resources/AppIcon.icns" "$APP/Contents/Resources/AppIcon.icns"
 cp "$SCRIPT_DIR/Resources/read-notes.js" "$APP/Contents/Resources/read-notes.js"
+cp "$SCRIPT_DIR/Sources/WetShaveJournal/Resources/sotd_placeholder.png" "$APP/Contents/Resources/"
 if [ -d "$SCRIPT_DIR/Resources/BrandLogos" ]; then
   rm -rf "$APP/Contents/Resources/BrandLogos"
   cp -R "$SCRIPT_DIR/Resources/BrandLogos" "$APP/Contents/Resources/BrandLogos"
@@ -105,18 +185,16 @@ else
 fi
 codesign --verify --deep --strict "$APP"
 
-echo "[4/5] Packaging .app, .zip, .dmg into ${OUTPUT_APP_DIR}..."
-mkdir -p "$OUTPUT_APP_DIR" "$OUTPUT_REL_DIR"
-rm -rf "$OUTPUT_APP_DIR/${APP_NAME}.app"
-ditto "$APP" "$OUTPUT_APP_DIR/${APP_NAME}.app"
-
-ZIP_PATH="$OUTPUT_APP_DIR/${APP_NAME}-${VERSION}-${ARCH_TAG}.zip"
-DMG_PATH="$OUTPUT_APP_DIR/${APP_NAME}-${VERSION}-${ARCH_TAG}.dmg"
-rm -f "$ZIP_PATH" "$DMG_PATH"
+echo "[4/5] Packaging .app, .zip, .dmg in a private staging directory..."
+ZIP_NAME="${APP_NAME}-${VERSION}-${ARCH_TAG}.zip"
+DMG_NAME="${APP_NAME}-${VERSION}-${ARCH_TAG}.dmg"
+SRC_ZIP_NAME="${APP_NAME}-${VERSION}-source.zip"
+ZIP_PATH="$WORK_ROOT/$ZIP_NAME"
+DMG_PATH="$WORK_ROOT/$DMG_NAME"
+SRC_ZIP_PATH="$WORK_ROOT/$SRC_ZIP_NAME"
 
 ditto -c -k --sequesterRsrc --keepParent "$APP" "$ZIP_PATH"
 
-rm -rf "$DMG_STAGE_DIR"
 mkdir -p "$DMG_STAGE_DIR"
 ditto "$APP" "$DMG_STAGE_DIR/${APP_NAME}.app"
 ln -s /Applications "$DMG_STAGE_DIR/Applications"
@@ -149,8 +227,7 @@ if [ -n "$NOTARY_PROFILE" ] && [ "$APP_SIGN_IDENTITY" != "-" ]; then
 fi
 
 echo "[5/5] Packaging clean source archive..."
-TMP_SRC="/tmp/${APP_NAME}-${VERSION}-source"
-rm -rf "$TMP_SRC"
+TMP_SRC="$WORK_ROOT/${APP_NAME}-${VERSION}-source"
 mkdir -p "$TMP_SRC"
 cp "$SCRIPT_DIR/Package.swift" "$SCRIPT_DIR/build.sh" "$TMP_SRC/"
 [ -f "$SCRIPT_DIR/CHANGES_v1.1.0.md" ] && cp "$SCRIPT_DIR/CHANGES_v1.1.0.md" "$TMP_SRC/"
@@ -163,20 +240,68 @@ cp -R "$SCRIPT_DIR/Sources" "$TMP_SRC/Sources"
 cp -R "$SCRIPT_DIR/Resources" "$TMP_SRC/Resources"
 [ -d "$SCRIPT_DIR/Tests" ] && cp -R "$SCRIPT_DIR/Tests" "$TMP_SRC/Tests"
 find "$TMP_SRC" -name ".DS_Store" -delete
-SRC_ZIP_PATH="$OUTPUT_APP_DIR/${APP_NAME}-${VERSION}-source.zip"
-rm -f "$SRC_ZIP_PATH"
 ditto -c -k --sequesterRsrc --keepParent "$TMP_SRC" "$SRC_ZIP_PATH"
-rm -rf "$TMP_SRC"
 
+unzip -tq "$ZIP_PATH"
+unzip -tq "$SRC_ZIP_PATH"
+
+# Avoid cross-build interleaving when two invocations share an output path.
+mkdir -p "$OUTPUT_APP_DIR" "$OUTPUT_REL_DIR"
+OUTPUT_APP_DIR="$(cd -- "$OUTPUT_APP_DIR" && pwd -P)"
+OUTPUT_REL_DIR="$(cd -- "$OUTPUT_REL_DIR" && pwd -P)"
+if [ "$OUTPUT_APP_DIR" = "/Applications" ] || [ "$OUTPUT_REL_DIR" = "/Applications" ]; then
+  printf '%s\n' "Choose a packaging output directory outside /Applications. Use --install to install." >&2
+  exit 64
+fi
+APP_LOCK_PATH="$OUTPUT_APP_DIR/.${APP_NAME}.package-lock"
+if ! mkdir "$APP_LOCK_PATH"; then
+  printf 'Output folder is locked by another build: %s\n' "$OUTPUT_APP_DIR" >&2
+  exit 1
+fi
+OUTPUT_LOCK="$APP_LOCK_PATH"
 if [ "$OUTPUT_REL_DIR" != "$OUTPUT_APP_DIR" ]; then
-  cp -f "$ZIP_PATH" "$DMG_PATH" "$SRC_ZIP_PATH" "$OUTPUT_REL_DIR/"
+  REL_LOCK_PATH="$OUTPUT_REL_DIR/.${APP_NAME}.package-lock"
+  if ! mkdir "$REL_LOCK_PATH"; then
+    printf 'Release folder is locked by another build: %s\n' "$OUTPUT_REL_DIR" >&2
+    exit 1
+  fi
+  RELEASE_LOCK="$REL_LOCK_PATH"
 fi
 
-# 尝试同步更新 /Applications/WetShaveJournal.app（若权限允许）
-if [ "${WSJ_SKIP_INSTALL:-0}" != "1" ] && [ -w "/Applications" ]; then
-  if rm -rf "$SYS_APP" 2>/dev/null && ditto "$APP" "$SYS_APP" 2>/dev/null; then
-    echo "Updated $SYS_APP to v${VERSION} (Build ${BUILD_NUM})."
-  fi
+publish_archives() (
+  set -e
+  local output="$1" staging name
+  staging="$(mktemp -d "$output/.${APP_NAME}.archives.XXXXXXXX")"
+  trap 'rm -rf "$staging"' EXIT
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+  for name in "$ZIP_NAME" "$DMG_NAME" "$SRC_ZIP_NAME"; do
+    if [ -L "$output/$name" ] || { [ -e "$output/$name" ] && [ ! -f "$output/$name" ]; }; then
+      printf 'Refusing to replace unexpected path: %s\n' "$output/$name" >&2
+      return 1
+    fi
+    cp "$WORK_ROOT/$name" "$staging/$name"
+    cmp -s "$WORK_ROOT/$name" "$staging/$name"
+  done
+  for name in "$ZIP_NAME" "$DMG_NAME" "$SRC_ZIP_NAME"; do
+    mv -f "$staging/$name" "$output/$name"
+  done
+)
+
+publish_archives "$OUTPUT_APP_DIR"
+if [ "$OUTPUT_REL_DIR" != "$OUTPUT_APP_DIR" ]; then
+  publish_archives "$OUTPUT_REL_DIR"
+fi
+publish_app_copy "$APP" "$OUTPUT_APP_DIR/${APP_NAME}.app"
+ZIP_PATH="$OUTPUT_APP_DIR/$ZIP_NAME"
+DMG_PATH="$OUTPUT_APP_DIR/$DMG_NAME"
+SRC_ZIP_PATH="$OUTPUT_APP_DIR/$SRC_ZIP_NAME"
+
+if [ "$INSTALL" -eq 1 ]; then
+  publish_app_copy "$APP" "$SYS_APP"
+  echo "Installed $SYS_APP (v${VERSION}, Build ${BUILD_NUM})."
+else
+  echo "Packaging only; the installed app was left untouched."
 fi
 
 echo ""

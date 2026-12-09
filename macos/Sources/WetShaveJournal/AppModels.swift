@@ -7,11 +7,11 @@ enum AppMetadata {
     static var version: String {
         (Bundle.main.object(forInfoDictionaryKey: "WSJReleaseVersion") as? String)
             ?? (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String)
-            ?? "1.5.1"
+            ?? "1.5.1.2"
     }
 
     static var build: String {
-        (Bundle.main.infoDictionary?["CFBundleVersion"] as? String) ?? "34"
+        (Bundle.main.infoDictionary?["CFBundleVersion"] as? String) ?? "37"
     }
 }
 
@@ -57,7 +57,7 @@ enum AppearanceMode: String, Codable, CaseIterable, Identifiable {
     }
 }
 
-// MARK: - OpenAI 兼容 AI 接口配置（API Key 仅存本机私有加密文件，非敏感配置存 UserDefaults，绝不写入 journal.json、绝不随云盘同步）
+// MARK: - OpenAI 兼容 AI 接口配置（API Key 仅在内存中或按服务地址存入本机钥匙串，非敏感配置存 UserDefaults，绝不写入 journal.json、绝不随云盘同步）
 
 enum AIProviderPreset: String, CaseIterable, Identifiable {
     case deepseek = "DeepSeek"
@@ -104,129 +104,87 @@ enum AIProviderPreset: String, CaseIterable, Identifiable {
 }
 
 struct AIConfig: Equatable {
-    var enabled: Bool = false
-    var preset: AIProviderPreset = .deepseek
-    var baseURL: String = AIProviderPreset.deepseek.defaultBaseURL
-    var model: String = AIProviderPreset.deepseek.defaultModel
-    var apiKey: String = ""
-    var enableWebSearch: Bool = true
-    var enableGoogleSearch: Bool = false
+    var enabled: Bool
+    var preset: AIProviderPreset {
+        didSet { if oldValue != preset { credential = nil } }
+    }
+    var baseURL: String {
+        didSet { if AIEndpointOrigin(oldValue) != credentialOrigin { credential = nil } }
+    }
+    var model: String
+    var enableWebSearch: Bool
+    var enableGoogleSearch: Bool
 
+    private struct BoundKey: Equatable {
+        let origin: AIEndpointOrigin
+        let value: String
+    }
+    private var credential: BoundKey?
+    var credentialOrigin: AIEndpointOrigin? { AIEndpointOrigin(baseURL) }
+
+    /// Only an explicit entry or a lookup for the active origin populates this value.
+    var apiKey: String {
+        get { guard let c = credential, c.origin == credentialOrigin else { return "" }; return c.value }
+        set {
+            let key = newValue.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard let origin = credentialOrigin, !key.isEmpty else { credential = nil; return }
+            credential = BoundKey(origin: origin, value: key)
+        }
+    }
+    init(enabled: Bool = false, preset: AIProviderPreset = .deepseek,
+         baseURL: String = AIProviderPreset.deepseek.defaultBaseURL, model: String = AIProviderPreset.deepseek.defaultModel,
+         apiKey: String = "", enableWebSearch: Bool = true, enableGoogleSearch: Bool = false) {
+        self.enabled = enabled; self.preset = preset; self.baseURL = baseURL; self.model = model
+        self.enableWebSearch = enableWebSearch; self.enableGoogleSearch = enableGoogleSearch
+        self.apiKey = apiKey
+    }
+    mutating func select(_ provider: AIProviderPreset) {
+        guard preset != provider else { return }
+        preset = provider; baseURL = provider.defaultBaseURL; model = provider.defaultModel
+        enableWebSearch = provider.defaultWebSearch; enableGoogleSearch = provider.defaultGoogleSearch
+    }
+    func key(for url: URL) -> String? {
+        guard let c = credential, c.origin == credentialOrigin,
+              AIEndpointOrigin(url.absoluteString) == c.origin else { return nil }
+        return c.value
+    }
     var isReady: Bool {
-        enabled
-            && !baseURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            && !model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            && !apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        enabled && !model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !apiKey.isEmpty
     }
-
-    static let legacyAPIKeyDefaultsKey = "WetShaveJournal.AI.APIKey"
-
     var isDeepSeekEndpoint: Bool {
-        let m = model.lowercased()
-        let u = baseURL.lowercased()
-        return preset == .deepseek || m.contains("deepseek") || u.contains("deepseek")
+        preset == .deepseek || (preset == .custom && (model.lowercased().contains("deepseek")
+            || credentialOrigin == AIEndpointOrigin(AIProviderPreset.deepseek.defaultBaseURL)))
     }
+    var shouldUseDeepSeekWebSearch: Bool { enableWebSearch && isDeepSeekEndpoint }
+    var shouldUseGoogleSearch: Bool { enableGoogleSearch && !isDeepSeekEndpoint }
+    var hasSearchTool: Bool { shouldUseDeepSeekWebSearch || shouldUseGoogleSearch }
 
-    var shouldUseDeepSeekWebSearch: Bool {
-        guard enableWebSearch else { return false }
-        return isDeepSeekEndpoint
-    }
-
-    var shouldUseGoogleSearch: Bool {
-        guard enableGoogleSearch, !isDeepSeekEndpoint else { return false }
-        return true
-    }
-
-    static func loadWithLocalSecretMigration(
-        defaults: UserDefaults = .standard,
-        secretRead: () throws -> String? = { try LocalSecretStore.read() },
-        secretSave: (String) throws -> Void = { try LocalSecretStore.save($0) }
-    ) -> (config: AIConfig, warning: String?) {
+    static func load(defaults: UserDefaults, hasLegacyCredential: Bool,
+                     read: (AIEndpointOrigin) throws -> String?) -> (config: AIConfig, warning: String?) {
         let preset = AIProviderPreset(rawValue: defaults.string(forKey: "WetShaveJournal.AI.Preset") ?? "") ?? .deepseek
         let baseURL = defaults.string(forKey: "WetShaveJournal.AI.BaseURL") ?? preset.defaultBaseURL
         var model = defaults.string(forKey: "WetShaveJournal.AI.Model") ?? preset.defaultModel
-        if preset == .deepseek && model == "deepseek-chat" {
-            model = "deepseek-flash"
+        if preset == .deepseek && model == "deepseek-chat" { model = "deepseek-flash" }
+        func preference(_ name: String, fallback: Bool) -> Bool {
+            defaults.object(forKey: name) == nil ? fallback : defaults.bool(forKey: name)
         }
-        let enabled = defaults.bool(forKey: "WetShaveJournal.AI.Enabled")
-        let webSearch: Bool = defaults.object(forKey: "WetShaveJournal.AI.EnableWebSearch") != nil
-            ? defaults.bool(forKey: "WetShaveJournal.AI.EnableWebSearch")
-            : preset.defaultWebSearch
-        let googleSearch: Bool = defaults.object(forKey: "WetShaveJournal.AI.EnableGoogleSearch") != nil
-            ? defaults.bool(forKey: "WetShaveJournal.AI.EnableGoogleSearch")
-            : (preset.defaultGoogleSearch || (preset == .custom && model.lowercased().contains("gemini")))
-
-        let legacyRaw = defaults.string(forKey: legacyAPIKeyDefaultsKey)
-        let legacyKey = legacyRaw?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-
-        var resolvedKey = ""
-        var warning: String? = nil
-
-        var storedKey: String? = nil
-        var readError: Error? = nil
-        do {
-            storedKey = try secretRead()
-        } catch {
-            readError = error
-        }
-
-        if !legacyKey.isEmpty {
-            if let existing = storedKey?.trimmingCharacters(in: .whitespacesAndNewlines), !existing.isEmpty {
-                resolvedKey = existing
-                defaults.removeObject(forKey: legacyAPIKeyDefaultsKey)
-            } else {
-                do {
-                    try secretSave(legacyKey)
-                    let verified = try secretRead()
-                    guard verified == legacyKey else {
-                        throw LocalSecretStoreError.verificationMismatch
-                    }
-                    defaults.removeObject(forKey: legacyAPIKeyDefaultsKey)
-                    resolvedKey = legacyKey
-                } catch {
-                    resolvedKey = legacyKey
-                    warning = L10n.t(
-                        "API Key 迁移至本机私有凭据文件失败（\(error.localizedDescription)），已临时保留旧配置以确保可用",
-                        "Failed to migrate API key to local private storage (\(error.localizedDescription)). Kept legacy value so AI remains usable."
-                    )
-                }
-            }
-        } else {
-            if legacyRaw != nil {
-                defaults.removeObject(forKey: legacyAPIKeyDefaultsKey)
-            }
-            if let existing = storedKey {
-                resolvedKey = existing
-            } else if let readErr = readError {
-                warning = L10n.t(
-                    "读取本机私有凭据文件中的 API Key 失败：\(readErr.localizedDescription)",
-                    "Failed to read API key from local private storage: \(readErr.localizedDescription)"
-                )
-            }
-        }
-
-        let cfg = AIConfig(
-            enabled: enabled,
-            preset: preset,
-            baseURL: baseURL,
-            model: model,
-            apiKey: resolvedKey,
-            enableWebSearch: webSearch,
-            enableGoogleSearch: googleSearch
+        var config = AIConfig(
+            enabled: defaults.bool(forKey: "WetShaveJournal.AI.Enabled"),
+            preset: preset, baseURL: baseURL, model: model,
+            enableWebSearch: preference("WetShaveJournal.AI.EnableWebSearch", fallback: preset.defaultWebSearch),
+            enableGoogleSearch: preference("WetShaveJournal.AI.EnableGoogleSearch",
+                fallback: preset.defaultGoogleSearch || (preset == .custom && model.lowercased().contains("gemini")))
         )
-        return (cfg, warning)
-    }
-
-    static func loadWithKeychainMigration(
-        defaults: UserDefaults = .standard,
-        keychainRead: () throws -> String? = { try LocalSecretStore.read() },
-        keychainSave: (String) throws -> Void = { try LocalSecretStore.save($0) }
-    ) -> (config: AIConfig, warning: String?) {
-        loadWithLocalSecretMigration(
-            defaults: defaults,
-            secretRead: keychainRead,
-            secretSave: keychainSave
-        )
+        // Old unscoped keys may belong to any prior provider; the current preference proves nothing.
+        if let origin = config.credentialOrigin {
+            do { config.apiKey = try read(origin) ?? "" }
+            catch { return (config, error.localizedDescription) }
+        }
+        let warning = hasLegacyCredential && config.apiKey.isEmpty
+            ? L10n.t("旧版密钥没有绑定服务地址。请核对当前地址并重新输入密钥；旧凭据仅在你确认后删除。",
+                     "Your old key has no verified server. Check the address and re-enter its key; old credentials are removed only on your confirmation.")
+            : nil
+        return (config, warning)
     }
 
     func saveNonSensitiveToUserDefaults(defaults: UserDefaults = .standard) {
@@ -237,20 +195,11 @@ struct AIConfig: Equatable {
         defaults.set(enableWebSearch, forKey: "WetShaveJournal.AI.EnableWebSearch")
         defaults.set(enableGoogleSearch, forKey: "WetShaveJournal.AI.EnableGoogleSearch")
     }
-
-    func saveAPIKeyToLocalStore() throws {
-        try LocalSecretStore.save(apiKey)
-        UserDefaults.standard.removeObject(forKey: Self.legacyAPIKeyDefaultsKey)
-    }
-
-    func saveAPIKeyToKeychain() throws {
-        try saveAPIKeyToLocalStore()
-    }
 }
 
 extension AIConfig: CustomStringConvertible, CustomDebugStringConvertible {
     var description: String {
-        "AIConfig(enabled: \(enabled), preset: \(preset.rawValue), baseURL: \(baseURL), model: \(model), apiKey: \(apiKey.isEmpty ? "<empty>" : "<redacted>"), enableWebSearch: \(enableWebSearch), enableGoogleSearch: \(enableGoogleSearch))"
+        "AIConfig(enabled: \(enabled), preset: \(preset.rawValue), origin: \(credentialOrigin?.account ?? "<invalid>"), model: \(model), apiKey: \(apiKey.isEmpty ? "<empty>" : "<redacted>"), enableWebSearch: \(enableWebSearch), enableGoogleSearch: \(enableGoogleSearch))"
     }
 
     var debugDescription: String { description }
@@ -387,7 +336,7 @@ struct AuditDetail: Codable, Hashable, Identifiable {
 
 struct AIHealthCheckSession: Codable, Equatable {
     var details: [AuditDetail]? = nil
-    var schemaVersion: Int = 1
+    var schemaVersion: Int = 2
     var savedAt: String
     var scopeRawValue: String
     var category: GearCategory?
@@ -402,6 +351,18 @@ struct AIHealthCheckSession: Codable, Equatable {
     var undeterminedItems: [GearItem]
     var failedItems: [GearItem]
     var batchFailures: [GearAuditBatchFailure]
+
+    /// v1 sessions could have automatically selected fields based only on a model-supplied quotation.
+    var updatesForReview: [GearAuditUpdateProposal] {
+        guard schemaVersion < 2 else { return updates }
+        return updates.map { old in
+            var item = old
+            if old.item.soapBase != old.proposed.soapBase || old.item.scentNotes != old.proposed.scentNotes {
+                item.selected = false
+            }
+            return item
+        }
+    }
 
     var hasActionableRemainder: Bool {
         skippedCount > 0 || !(details ?? []).isEmpty || !updates.isEmpty || !merges.isEmpty || !failedItems.isEmpty || !undeterminedItems.isEmpty || !batchFailures.isEmpty

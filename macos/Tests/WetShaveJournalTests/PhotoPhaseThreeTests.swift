@@ -123,7 +123,7 @@ final class PhotoPhaseThreeTests: XCTestCase {
 
     // MARK: - 2. 分享图画廊布局、等比预览和导出
 
-    func testShareCardGalleryKeepsSixGearItemsAndPhotoInFixedCanvas() throws {
+    func testShareCardGalleryKeepsSixGearItemsAndAdaptsToPhoto() throws {
         let rows = [
             SOTDShareGearRow(id: "razor", category: .razor, slotLabel: "剃须刀", primaryName: "BR-1", secondarySpecs: "1.20 · 不锈钢", brand: "Blutt"),
             SOTDShareGearRow(id: "blade", category: .blade, slotLabel: "刀片", primaryName: "Silver Blue", secondarySpecs: "第 1 次", brand: "Gillette"),
@@ -134,16 +134,14 @@ final class PhotoPhaseThreeTests: XCTestCase {
         ]
         let payload = makeSharePayload(rows: rows, note: "私人备注内容默认隐藏")
         var options = SOTDShareCardOptions()
-        options.aspect = .xiaohongshu3x4
 
         for photoSize in [CGSize(width: 1600, height: 900), CGSize(width: 900, height: 1200), CGSize(width: 1000, height: 1000)] {
             let plan = SOTDShareCardLayoutPlanner.plan(payload: payload, photoPixelSize: photoSize, options: options)
-            XCTAssertEqual(plan.photoPlacement, .topBanner(width: 540, height: 400))
-            XCTAssertEqual(plan.canvasSize, CGSize(width: 540, height: 720))
+            let expectedHeight = ceil(600 * photoSize.height / photoSize.width)
+            XCTAssertEqual(plan.photoPlacement, .topBanner(width: 600, height: expectedHeight))
             XCTAssertEqual(plan.visibleGearRows, rows)
-            XCTAssertEqual(plan.degradationTier, .none)
             XCTAssertNil(plan.displayedNote)
-            XCTAssertLessThanOrEqual(plan.measuredContentHeight, 720)
+            XCTAssertGreaterThan(plan.canvasSize.height, expectedHeight)
         }
 
         let narrow = SOTDShareSheet.previewSize(for: CGSize(width: 540, height: 720), in: CGSize(width: 420, height: 680))
@@ -157,8 +155,8 @@ final class PhotoPhaseThreeTests: XCTestCase {
         for theme in SOTDShareTheme.allCases {
             options.theme = theme
             let rendered = try XCTUnwrap(SOTDShareCardRenderer.render(payload: payload, photoImage: sample, options: options))
-            XCTAssertEqual(rendered.pixelWidth, 1080)
-            XCTAssertEqual(rendered.pixelHeight, 1440)
+            XCTAssertEqual(rendered.pixelWidth, 1200)
+            XCTAssertEqual(rendered.pixelHeight, Int(rendered.plan.canvasSize.height * 2))
             XCTAssertFalse(rendered.pngData.isEmpty)
         }
 
@@ -169,7 +167,7 @@ final class PhotoPhaseThreeTests: XCTestCase {
         XCTAssertEqual(textOnly.displayedNote, payload.freeNote)
     }
 
-    func testDenseShareCardKeepsPhotoHeightAndCoreSpecsWhenFoldingGear() {
+    func testDenseShareCardKeepsAllGearAndTheFullNote() {
         let rows = (1...14).map { index in
             SOTDShareGearRow(id: "razor-\(index)", category: .razor, slotLabel: "剃须刀 \(index)",
                              primaryName: "Polished Stainless Steel Limited Edition Long Handle Razor",
@@ -178,25 +176,13 @@ final class PhotoPhaseThreeTests: XCTestCase {
         let payload = makeSharePayload(rows: rows, note: String(repeating: "泡沫绵密顺滑，顺逆补衔接极佳。", count: 20))
         let photoSize = CGSize(width: 900, height: 1200)
         var options = SOTDShareCardOptions()
-        options.aspect = .xiaohongshu3x4
         options.includeFreeNote = true
 
-        let fixedPlan = SOTDShareCardLayoutPlanner.plan(payload: payload, photoPixelSize: photoSize, options: options)
-        XCTAssertEqual(fixedPlan.photoPlacement, .topBanner(width: 540, height: 400))
-        XCTAssertEqual(fixedPlan.degradationTier, .foldOverflowGear)
-        XCTAssertGreaterThanOrEqual(fixedPlan.visibleGearRows.count, 6)
-        XCTAssertEqual(fixedPlan.visibleGearRows, Array(rows.prefix(fixedPlan.visibleGearRows.count)))
-        XCTAssertEqual(fixedPlan.visibleGearRows.count + fixedPlan.foldedGearCount, rows.count)
-        XCTAssertTrue(fixedPlan.noteWasTruncated)
-        XCTAssertLessThanOrEqual(fixedPlan.measuredContentHeight, 720)
-
-        options.aspect = .autoFit
         let fullPlan = SOTDShareCardLayoutPlanner.plan(payload: payload, photoPixelSize: photoSize, options: options)
         XCTAssertEqual(fullPlan.photoPlacement, .topBanner(width: 600, height: 800))
-        XCTAssertEqual(fullPlan.degradationTier, .none)
         XCTAssertEqual(fullPlan.visibleGearRows, rows)
-        XCTAssertNil(fullPlan.nameLineLimit)
         XCTAssertEqual(fullPlan.displayedNote, payload.freeNote)
+        XCTAssertGreaterThan(fullPlan.canvasSize.height, 800)
     }
 
     private func makeSharePayload(rows: [SOTDShareGearRow], note: String) -> SOTDShareCardPayload {

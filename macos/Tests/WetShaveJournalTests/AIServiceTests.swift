@@ -266,20 +266,35 @@ final class AIServiceTests: XCTestCase {
         }
     }
 
-    func testMetadataRelaySuggestionsKeepOriginalBaseAndChineseNotesForReview() async throws {
+    func testMetadataEvidenceGatesDefaultSelectionAndExcludesUnsupportedNotes() async throws {
         let rule = GearOverride(brand: "Example", name: "Example Forest V2", model: "Forest V2")
         let db = JournalDatabase(overrides: ["剃须皂|exampleforestv2": rule])
         let item = try XCTUnwrap(GearCatalogService.gearItems(for: .soap, in: db).first)
-        let target = try XCTUnwrap(GearMetadataTarget(item: item, in: db, requesting: [.soapBase, .scentNotes]))
+        let target = try XCTUnwrap(GearMetadataTarget(
+            item: item, in: db, requesting: [.soapBase, .scentNotes, .soapFormula, .ingredients]
+        ))
         let content = #"""
-        {"items":[{"id":0,"name":"Example Forest V2",
-        "soapBase":{"original":"Forest Base V2","excerpt":"Forest Base V2","sourceURL":"https://example.net/forest"},
-        "scentNotes":{"notes":[{"original":"Bergamot","chinese":"佛手柑"},{"original":"Rose","chinese":"玫瑰"},{"original":"Cedar","chinese":"雪松"}],
-        "excerpt":"Cedar, rosemary and bergamot","sourceURL":"https://example.net/forest"}}]}
+        {"items":[{"id":0,"name":"Example Forest V2","suggestions":[
+        {"field":"soapBase","terms":[{"original":"Forest Base V2","value":"Forest Base V2"}],
+         "sources":[{"url":"https://example.com/forest","excerpt":"Forest Base V2","supports":true}]},
+        {"field":"scentNotes","terms":[{"original":"Cedar","value":"雪松"},{"original":"Rose","value":"玫瑰"}],
+         "sources":[{"url":"https://www.reddit.com/r/wetshaving/comments/test","excerpt":"Notes of cedar","supports":true}]},
+        {"field":"ingredients","terms":[{"original":"shea butter","value":"乳木果油"}],
+         "sources":[{"url":"https://example.com/forest","excerpt":"Contains shea butter","supports":true},
+                    {"url":"https://damnfineshave.com/thread-test","excerpt":"A different list without shea","supports":false}]},
+        {"field":"soapFormula","terms":[{"original":"vegan","value":"素皂"}],
+         "sources":[{"url":"https://www.reddit.com/r/wetshaving/comments/test","excerpt":"Forest V2 is labeled vegan","supports":true},
+                    {"url":"https://damnfineshave.com/thread-test","excerpt":"The vegan version is Forest V2","supports":true}]}
+        ]}]}
         """#
         func response(cited: Bool) throws -> Data {
             var envelope: [String: Any] = ["choices": [["message": ["content": content]]]]
-            if cited { envelope["citations"] = ["https://example.net/forest"] }
+            if cited {
+                envelope["search_results"] = [
+                    "https://example.com/forest", "https://www.reddit.com/r/wetshaving/comments/test",
+                    "https://damnfineshave.com/thread-test"
+                ].map { ["url": $0] }
+            }
             return try JSONSerialization.data(withJSONObject: envelope)
         }
         let uncited = try response(cited: false)
@@ -291,15 +306,118 @@ final class AIServiceTests: XCTestCase {
         ])
         let service = WebGearRecognizer(transport: transport)
         let relay = try await service.supplementGearMetadata(targets: [target], config: makeConfig()) { _ in }
-        XCTAssertEqual(relay.proposals.map(\.value), ["Forest Base V2", "佛手柑、雪松"])
-        XCTAssertTrue(relay.proposals.allSatisfy { !$0.hasCitation })
-        XCTAssertEqual(relay.proposals.last?.unsupportedTerms, ["玫瑰"])
+        XCTAssertTrue(relay.proposals.isEmpty)
         let linked = try await service.supplementGearMetadata(targets: [target], config: makeConfig()) { _ in }
-        XCTAssertTrue(linked.proposals.allSatisfy { $0.sourceURL?.absoluteString == "https://example.net/forest" })
+        XCTAssertEqual(Set(linked.proposals.map(\.field)), [.soapBase, .scentNotes, .ingredients, .soapFormula])
+        XCTAssertFalse(linked.proposals.contains(where: \.highConfidence), "Citations attest URLs, not model-generated excerpts")
+        let notes = try XCTUnwrap(linked.proposals.first { $0.field == .scentNotes })
+        XCTAssertEqual(notes.value, "雪松")
+        XCTAssertEqual(notes.unsupportedTerms, ["玫瑰"])
+        XCTAssertEqual(notes.sourceLinks.count, 1)
+        let ingredients = try XCTUnwrap(linked.proposals.first { $0.field == .ingredients })
+        XCTAssertFalse(ingredients.highConfidence)
+        XCTAssertTrue(ingredients.sourceLinks.contains(where: \.contradicts))
         let plain = try await service.supplementGearMetadata(targets: [target], config: makeConfig(googleSearch: false)) { _ in }
         XCTAssertTrue(plain.proposals.isEmpty)
         XCTAssertTrue(plain.searchWasUnavailable)
-        XCTAssertEqual(plain.unavailableFields, 2)
+        XCTAssertEqual(plain.unavailableFields, 4)
+        XCTAssertEqual(transport.requestCount, 2, "Disabled search must not send the equipment list to an AI endpoint")
+    }
+
+    func testCredentialCannotFollowProviderPortOrCrossOriginRedirect() async throws {
+        let transport = MockAITransport(handlers: [])
+        let client = AIClient(transport: transport)
+        var config = makeConfig()
+        let original = try XCTUnwrap(URL(string: config.baseURL))
+        let previous = config.apiKey
+        var request = URLRequest(url: original)
+        request.setValue("Bearer dummy", forHTTPHeaderField: "Authorization")
+        XCTAssertTrue(AIRedirectPolicy.allows(original: request, proposed: URLRequest(url: original.appendingPathComponent("next"))))
+        XCTAssertFalse(AIRedirectPolicy.allows(original: request, proposed: URLRequest(url: URL(string: "https://service-b.example/v1")!)))
+        XCTAssertFalse(AIRedirectPolicy.allows(original: request, proposed: URLRequest(url: URL(string: "http://127.0.0.1:8320/v1")!)))
+        config.baseURL += "/other"
+        XCTAssertEqual(config.key(for: original), previous)
+        config.baseURL = "http://127.0.0.1:8318/v1"
+        XCTAssertNil(config.key(for: original)); XCTAssertTrue(config.apiKey.isEmpty)
+        do { _ = try await client.chatCompletion(system: "s", user: "u", config: config); XCTFail("missing key") }
+        catch AIClientError.missingAPIKey {}
+        config.apiKey = "dummy-other"
+        config.preset = .gemini
+        XCTAssertTrue(config.apiKey.isEmpty)
+        config.baseURL = original.absoluteString
+        XCTAssertTrue(config.apiKey.isEmpty, "Switching back must not resurrect a session-only key")
+        XCTAssertEqual(transport.requestCount, 0)
+    }
+
+    @MainActor
+    func testSettingsStoreExplicitSaveLoadAndDeleteStayOnSelectedOrigin() throws {
+        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: tmp) }
+        var items: [AIEndpointOrigin: String] = [:]
+        let vault = AIKeyVault(read: { items[$0] }, save: { key, origin in items[origin] = key },
+                               remove: { items.removeValue(forKey: $0) })
+        let store = JournalStore(dataDirectoryURL: tmp, photoCacheDirectoryURL: tmp.appendingPathComponent("cache"),
+                                 loadUserPreferences: false, aiKeyVault: vault)
+        store.aiConfig.apiKey = "dummy-a"
+        XCTAssertTrue(items.isEmpty, "Typing is session-only")
+        store.saveAIKeyForEndpoint()
+        let first = try XCTUnwrap(store.aiConfig.credentialOrigin)
+        store.selectAIProvider(.openai)
+        let second = try XCTUnwrap(store.aiConfig.credentialOrigin)
+        XCTAssertNotEqual(first, second); XCTAssertTrue(store.aiConfig.apiKey.isEmpty)
+        store.aiConfig.apiKey = "dummy-b"; store.saveAIKeyForEndpoint()
+        store.selectAIProvider(.deepseek)
+        XCTAssertEqual(store.aiConfig.apiKey, "dummy-a")
+        store.selectAIProvider(.custom); XCTAssertTrue(store.aiConfig.apiKey.isEmpty)
+        store.setAIBaseURL("https://API.OPENAI.COM:443/other"); store.loadAIKeyForEndpoint()
+        XCTAssertEqual(store.aiConfig.apiKey, "dummy-b")
+        store.clearAIAPIKey(); XCTAssertEqual(items, [first: "dummy-a"])
+        store.setAIBaseURL("https://api.deepseek.com/v1"); store.loadAIKeyForEndpoint()
+        XCTAssertEqual(store.aiConfig.apiKey, "dummy-a")
+    }
+
+    func testRecognitionAndSavedAuditCannotPreselectUnverifiedExcerpts() async throws {
+        let rule = GearOverride(brand: "Example", name: "Example Forest V2", model: "Forest V2")
+        let db = JournalDatabase(overrides: ["剃须皂|exampleforestv2": rule])
+        let item = try XCTUnwrap(GearCatalogService.gearItems(for: .soap, in: db).first)
+        let suggestion: [String: Any] = ["id": item.id, "name": item.name, "soapBase": "Forest V2",
+                                         "soapBaseEvidence": "Contains Forest V2", "confidence": 0.99]
+        func envelope(_ body: Any) throws -> Data {
+            let content = String(decoding: try JSONSerialization.data(withJSONObject: body), as: UTF8.self)
+            return try JSONSerialization.data(withJSONObject: ["citations": ["https://example.com/detail"],
+                                                                "choices": [["message": ["content": content]]]])
+        }
+        let recognition = try envelope(suggestion)
+        let audit = try envelope(["updates": [suggestion]])
+        let transport = MockAITransport(handlers: [{ _ in (recognition, self.httpResp(200)) }, { _ in (audit, self.httpResp(200)) }])
+        let service = WebGearRecognizer(transport: transport, enableFreeCommunityFallback: false)
+        let quick = await service.recognize(name: item.name, category: .soap, aiConfig: makeConfig())
+        XCTAssertNil(quick.soapBase)
+        let report = try await service.auditGearItems(items: [item], aiConfig: makeConfig())
+        var proposal = try XCTUnwrap(report.updates.first); XCTAssertEqual(proposal.proposed.soapBase, "Forest V2")
+        XCTAssertFalse(proposal.selected)
+        proposal.selected = true
+        var session = AIHealthCheckSession(schemaVersion: 1, savedAt: "", scopeRawValue: "", plannedCount: 1,
+                                           verifiedCount: 1, skippedCount: 0, unknownOrDuplicateIDCount: 0, retryRound: 0,
+                                           updates: [proposal], merges: [], undeterminedItems: [], failedItems: [], batchFailures: [])
+        XCTAssertFalse(try XCTUnwrap(session.updatesForReview.first).selected)
+        session.schemaVersion = 2
+        XCTAssertTrue(try XCTUnwrap(session.updatesForReview.first).selected, "Keep deliberate choices in v2 sessions")
+    }
+
+    func testResearchToolRejectionDoesNotRetryPlainOrContinueRemoteBatches() async throws {
+        let rule = GearOverride(brand: "Example", name: "Example Forest V2", model: "Forest V2")
+        let db = JournalDatabase(overrides: ["剃须皂|exampleforestv2": rule])
+        let item = try XCTUnwrap(GearCatalogService.gearItems(for: .soap, in: db).first)
+        let target = try XCTUnwrap(GearMetadataTarget(item: item, in: db, requesting: [.scentNotes]))
+        let transport = MockAITransport(handlers: [{ _ in
+            (Data(#"{"error":{"message":"unsupported tool google_search"}}"#.utf8), self.httpResp(400))
+        }])
+        let service = WebGearRecognizer(transport: transport, enableFreeCommunityFallback: false)
+        let result = try await service.supplementGearMetadata(targets: Array(repeating: target, count: 5), config: makeConfig()) { _ in }
+        XCTAssertTrue(result.searchWasUnavailable); XCTAssertEqual(result.unavailableFields, 5)
+        XCTAssertTrue(result.proposals.isEmpty); XCTAssertEqual(transport.requestCount, 1)
+        XCTAssertFalse(AIClient.shouldDowngradeWebSearchTool(statusCode: 400, responseData: Data(#"{"error":{"message":"invalid model"}}"#.utf8)))
     }
 
     func testBrandLogoImageProcessorTrimCircleAndBlankFiltering() throws {

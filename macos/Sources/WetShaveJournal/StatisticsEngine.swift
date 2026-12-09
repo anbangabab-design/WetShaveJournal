@@ -777,28 +777,39 @@ enum StatisticsEngine {
         catalog: GearCatalogSnapshot,
         snapshot: StatisticsSnapshot
     ) -> String {
-        let entries = database.entries
-        let parsedList = entries.compactMap { snapshot.parsedProcessByEntryID[$0.id] }
-        let bbsValid = parsedList.filter { $0.result != nil }
-        let bbsPct = bbsValid.isEmpty ? 0 : Int(Double(bbsValid.filter { $0.result == .bbs }.count) / Double(bbsValid.count) * 100)
-        let irrValid = parsedList.filter { $0.irritation != nil }
-        let painlessPct = irrValid.isEmpty ? 0 : Int(Double(irrValid.filter { $0.irritation == .painless }.count) / Double(irrValid.count) * 100)
-        let mildPct = irrValid.isEmpty ? 0 : Int(Double(irrValid.filter { $0.irritation == .mild }.count) / Double(irrValid.count) * 100)
-        let stingPct = irrValid.isEmpty ? 0 : Int(Double(irrValid.filter { $0.irritation == .stinging }.count) / Double(irrValid.count) * 100)
+        func rate(_ value: Double, sample: Int) -> String {
+            guard sample > 0 else { return "not recorded (n=0)" }
+            return "\(Int((value * 100).rounded()))% (n=\(sample))"
+        }
+
+        let bbs = rate(snapshot.bbsRate, sample: snapshot.validResultCount)
+        let comfort: String
+        if snapshot.validIrritationCount == 0 {
+            comfort = "not recorded (n=0)"
+        } else {
+            let sample = snapshot.validIrritationCount
+            let levels = [("Painless", IrritationLevel.painless), ("Mild", .mild), ("Stinging", .stinging)]
+            comfort = levels.map { label, level in
+                let count = snapshot.irritationCountsByLevel[level, default: 0]
+                return "\(label) \(rate(Double(count) / Double(sample), sample: sample))"
+            }.joined(separator: ", ")
+        }
 
         let habitLines = snapshot.habitComfortStats.map { stat in
-            let rate = stat.painlessRate.map { "\(Int(($0 * 100).rounded()))%" } ?? "n/a"
-            return "\(stat.label): \(rate) painless (n=\(stat.validIrritationCount)/\(stat.totalCount))"
+            if let painless = stat.painlessRate {
+                return "\(stat.label): painless \(rate(painless, sample: stat.validIrritationCount)); total \(stat.totalCount)"
+            }
+            return "\(stat.label): comfort not recorded (n=0); total \(stat.totalCount)"
         }.joined(separator: "; ")
 
-        let topRazors = catalog.items(for: .razor).prefix(6).map { "\($0.name)(\($0.count))" }.joined(separator: ", ")
-        let topBlades = catalog.items(for: .blade).prefix(6).map { "\($0.name)(\($0.count))" }.joined(separator: ", ")
-        let topBrushes = catalog.items(for: .brush).prefix(5).map { "\($0.name)(\($0.count))" }.joined(separator: ", ")
-        let topSoaps = catalog.items(for: .soap).prefix(5).map { "\($0.name)(\($0.count))" }.joined(separator: ", ")
+        func topGear(_ category: GearCategory, limit: Int) -> String {
+            catalog.items(for: category).lazy.filter { $0.count > 0 }.prefix(limit)
+                .map { "\($0.name)(\($0.count))" }.joined(separator: ", ")
+        }
 
         let combos = snapshot.comboStats
         let golden = combos.filter { $0.validIrritationCount >= 2 }.sorted { $0.comfortScore > $1.comfortScore }.prefix(6)
-            .map { "\($0.razorDisplayName) + \($0.bladeName) (\(Int($0.painlessRate * 100))% painless [n=\($0.validIrritationCount)], \(Int($0.bbsRate * 100))% BBS [n=\($0.validResultCount)], uses=\($0.uses))" }
+            .map { "\($0.razorDisplayName) + \($0.bladeName) (painless \(rate($0.painlessRate, sample: $0.validIrritationCount)); BBS \(rate($0.bbsRate, sample: $0.validResultCount)); uses=\($0.uses))" }
             .joined(separator: "; ")
         let stinging = combos.filter { $0.stingingCount > 0 || ($0.mildCount > 0 && $0.painlessCount == 0 && $0.validIrritationCount > 0) }
             .sorted { $0.stingingCount > $1.stingingCount }.prefix(6)
@@ -806,16 +817,17 @@ enum StatisticsEngine {
             .joined(separator: "; ")
 
         return """
-        Total SOTD entries: \(entries.count)
-        BBS rate: \(bbsPct)% (n=\(bbsValid.count))
-        Comfort breakdown: Painless \(painlessPct)%, Mild \(mildPct)%, Stinging \(stingPct)% (n=\(irrValid.count))
-        Habit comfort breakdown: \(habitLines)
-        Top Razors: \(topRazors)
-        Top Blades: \(topBlades)
-        Top Brushes: \(topBrushes)
-        Top Soaps: \(topSoaps)
-        Golden Combos: \(golden.isEmpty ? "none" : golden)
-        High-Irritation Combos: \(stinging.isEmpty ? "none" : stinging)
+        Total SOTD entries: \(database.entries.count)
+        BBS rate: \(bbs)
+        Comfort breakdown: \(comfort)
+        Habit comfort breakdown: \(habitLines.isEmpty ? "not recorded" : habitLines)
+        Top Razors: \(topGear(.razor, limit: 6))
+        Top Blades: \(topGear(.blade, limit: 6))
+        Top Brushes: \(topGear(.brush, limit: 5))
+        Top Soaps: \(topGear(.soap, limit: 5))
+        Most comfortable recorded combos (minimum 2 comfort reports): \(golden.isEmpty ? "insufficient data" : golden)
+        Combos with reported irritation: \(stinging.isEmpty ? "none in the recorded data" : stinging)
+        n counts known results. Missing fields are not zero outcomes; small samples and irritation reports are observations, not proof of a cause.
         """
     }
 }

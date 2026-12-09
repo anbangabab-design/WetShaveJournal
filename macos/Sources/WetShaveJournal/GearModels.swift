@@ -359,6 +359,7 @@ struct GearOverride: Codable, Hashable {
     var soapBaseCleared: Bool?
     var scentNotes: String?
     var scentNotesCleared: Bool?
+    var productAttributes: GearProductAttributes?
     var knotSize: String?
     var knotShape: BrushKnotShape?
     /// 剃须皂 / 须后是否为小样（默认 nil / false）
@@ -390,6 +391,7 @@ struct GearOverride: Codable, Hashable {
         soapBaseCleared: Bool? = nil,
         scentNotes: String? = nil,
         scentNotesCleared: Bool? = nil,
+        productAttributes: GearProductAttributes? = nil,
         knotSize: String? = nil,
         knotShape: BrushKnotShape? = nil,
         isSample: Bool? = nil,
@@ -417,6 +419,7 @@ struct GearOverride: Codable, Hashable {
         self.soapBaseCleared = soapBaseCleared
         self.scentNotes = scentNotes
         self.scentNotesCleared = scentNotesCleared
+        self.productAttributes = productAttributes
         self.knotSize = knotSize
         self.knotShape = knotShape
         self.isSample = isSample
@@ -452,6 +455,7 @@ struct GearOverride: Codable, Hashable {
             soapBaseCleared: item.soapBaseCleared,
             scentNotes: item.scentNotes,
             scentNotesCleared: item.scentNotesCleared,
+            productAttributes: item.productAttributes,
             knotSize: item.knotSize,
             knotShape: item.knotShape,
             isSample: item.isSample ? true : nil,
@@ -466,7 +470,7 @@ struct GearOverride: Codable, Hashable {
         case brand, name, model, razorType, isAdjustable, isSlant, material, plateType, gapOrSpec
         case bladeType, handleBrand, knotBrand, brushMaterial, badgerTreatment, badgerBand, knotSize, knotShape
         case soapBase
-        case scentNotes
+        case scentNotes, productAttributes
         case isSample, status, notes, recognizedSource, isManuallyConfirmed, updatedAt
     }
 
@@ -524,6 +528,7 @@ struct GearOverride: Codable, Hashable {
         soapBaseCleared = c.contains(.soapBase) && soapBase == nil ? true : nil
         scentNotes = try c.decodeIfPresent(String.self, forKey: .scentNotes)
         scentNotesCleared = c.contains(.scentNotes) && scentNotes == nil ? true : nil
+        productAttributes = try c.decodeIfPresent(GearProductAttributes.self, forKey: .productAttributes)
         knotSize = try c.decodeIfPresent(String.self, forKey: .knotSize)
         knotShape = try c.decodeIfPresent(BrushKnotShape.self, forKey: .knotShape)
         isSample = try c.decodeIfPresent(Bool.self, forKey: .isSample)
@@ -560,6 +565,7 @@ struct GearOverride: Codable, Hashable {
         } else {
             try c.encodeIfPresent(scentNotes, forKey: .scentNotes)
         }
+        try c.encodeIfPresent(productAttributes, forKey: .productAttributes)
         try c.encodeIfPresent(knotSize, forKey: .knotSize)
         try c.encodeIfPresent(knotShape, forKey: .knotShape)
         if isSample == true {
@@ -636,7 +642,9 @@ struct GearOverride: Codable, Hashable {
             notes ?? "",
             isManuallyConfirmed == true ? "1" : "0"
         ]
-        return StableHash.fnv1a64Hex(parts.joined(separator: "\u{1F}"))
+        let attributes = (productAttributes ?? [:]).sorted { $0.key < $1.key }
+            .map { [$0.key] + $0.value }
+        return StableHash.fnv1a64Hex((parts + attributes.flatMap { $0 }).joined(separator: "\u{1F}"))
     }
 }
 
@@ -655,6 +663,8 @@ struct GearHistorySnapshot: Codable, Hashable {
     var overrides: [String: GearOverride]
     var pending: [String]?
     var entrySnapshots: [GearEntryFieldSnapshot]?
+    /// Only the keys changed by this delete operation, so undo cannot revert unrelated sync.
+    var deletedGearRevisions: [String: String]?
 
     init(
         overrides: [String: GearOverride],
@@ -671,6 +681,7 @@ struct GearHistorySnapshot: Codable, Hashable {
         case pending
         case photoChanges
         case entrySnapshots
+        case deletedGearRevisions
     }
 
     init(from decoder: Decoder) throws {
@@ -681,6 +692,7 @@ struct GearHistorySnapshot: Codable, Hashable {
             self.pending = try container.decodeIfPresent([String].self, forKey: .pending)
             self.photoChanges = try container.decodeIfPresent([PhotoGroupChange].self, forKey: .photoChanges)
             self.entrySnapshots = try container.decodeIfPresent([GearEntryFieldSnapshot].self, forKey: .entrySnapshots)
+            self.deletedGearRevisions = try container.decodeIfPresent([String: String].self, forKey: .deletedGearRevisions)
             return
         }
         let single = try decoder.singleValueContainer()
@@ -695,6 +707,7 @@ struct GearHistorySnapshot: Codable, Hashable {
         try container.encodeIfPresent(pending, forKey: .pending)
         try container.encodeIfPresent(photoChanges, forKey: .photoChanges)
         try container.encodeIfPresent(entrySnapshots, forKey: .entrySnapshots)
+        try container.encodeIfPresent(deletedGearRevisions, forKey: .deletedGearRevisions)
     }
 }
 
@@ -729,6 +742,7 @@ struct GearItem: Identifiable, Hashable, Codable {
     var soapBaseCleared: Bool?
     var scentNotes: String?
     var scentNotesCleared: Bool?
+    var productAttributes: GearProductAttributes?
     var knotSize: String?
     var knotShape: BrushKnotShape?
     var isSample: Bool
@@ -769,7 +783,9 @@ struct GearItem: Identifiable, Hashable, Codable {
             notes ?? "",
             isManuallyConfirmed ? "1" : "0"
         ]
-        return StableHash.fnv1a64Hex(parts.joined(separator: "\u{1F}"))
+        let attributes = (productAttributes ?? [:]).sorted { $0.key < $1.key }
+            .map { [$0.key] + $0.value }
+        return StableHash.fnv1a64Hex((parts + attributes.flatMap { $0 }).joined(separator: "\u{1F}"))
     }
 }
 
@@ -865,11 +881,17 @@ enum GearSpecFormatter {
                 if let bb = item.badgerBand { list.append(bb.displayName) }
             }
             if let sh = item.knotShape { list.append(sh.displayName) }
-        case .soap, .afterShave:
+        case .soap, .afterShave, .bowl, .preShave:
+            for field in GearProductField.fields(for: item.category) where field != .linkedSoap {
+                let values = item.productValues(field)
+                if field == .ingredients, !values.isEmpty {
+                    let summary = values.prefix(2).joined(separator: " · ")
+                    list.append(values.count > 2 ? "\(summary) +\(values.count - 2)" : summary)
+                } else {
+                    list.append(contentsOf: values.map(field.display))
+                }
+            }
             if let base = item.soapBase { list.append(base) }
-            if let scent = item.scentNotes { list.append(scent) }
-        default:
-            break
         }
         return list
     }

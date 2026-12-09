@@ -22,8 +22,7 @@ final class GearCatalogAndMutationTests: XCTestCase {
         let target = try XCTUnwrap(GearMetadataTarget(item: item, in: db, requesting: [.soapBase, .scentNotes]))
         XCTAssertEqual(target.fields, [.scentNotes])
         func proposal(_ field: GearMetadataField, _ value: String) -> GearMetadataProposal {
-            GearMetadataProposal(item: item, field: field, value: value, original: value,
-                                 excerpt: nil, sourceURL: nil, unsupportedTerms: [])
+            GearMetadataProposal(item: item, field: field, value: value, original: value)
         }
 
         let plan = GearMutationService.planMetadataFill(
@@ -88,6 +87,33 @@ final class GearCatalogAndMutationTests: XCTestCase {
         XCTAssertEqual(store.gearItems(for: .soap).first?.scentNotes, "Cedar")
         try store.undoLastOverrideChange().get()
         XCTAssertEqual(store.gearItems(for: .soap), items)
+    }
+
+    func testProductAttributesRoundTripAndLinkedAftershaveSurvivesSoapRename() throws {
+        let soapKey = "剃须皂|forest"
+        let matchedKey = "须后|mist"
+        let legacy = Data(#"{"brand":"Maker","name":"Forest","scentNotes":"雪松"}"#.utf8)
+        var soapRule = try JSONDecoder().decode(GearOverride.self, from: legacy)
+        XCTAssertNil(soapRule.productAttributes)
+        soapRule.productAttributes = ["soapFormula": ["荤皂"], "scentFamilies": ["木质调"]]
+        let matching = GearOverride(brand: "Maker", name: "Mist", productAttributes: ["linkedSoap": [soapKey]])
+        var db = JournalDatabase(overrides: [
+            soapKey: soapRule, matchedKey: matching,
+            "须后|forest": GearOverride(brand: "Maker", name: "Forest Balm", model: "Forest")
+        ])
+        db = try JSONDecoder().decode(JournalDatabase.self, from: JSONEncoder().encode(db))
+
+        let soap = try XCTUnwrap(GearCatalogService.gearItems(for: .soap, in: db).first)
+        XCTAssertEqual(soap.scentNotes, "雪松")
+        XCTAssertEqual(soap.productValues(.soapFormula), ["荤皂"])
+        let aftershaves = GearCatalogService.gearItems(for: .afterShave, in: db)
+        XCTAssertEqual(GearCatalogService.matchingAftershaves(for: soap, in: aftershaves).map(\.name), ["Mist", "Forest Balm"])
+
+        soapRule.name = "New Forest"
+        db = GearMutationService.planUpdateGearItem(rawKeys: soap.rawKeys, category: .soap, newOverride: soapRule, in: db).database
+        let renamed = try XCTUnwrap(GearCatalogService.linkedSoap(key: soapKey, in: GearCatalogService.gearItems(for: .soap, in: db)))
+        XCTAssertEqual(renamed.name, "New Forest")
+        XCTAssertEqual(renamed.productValues(.scentFamilies), ["木质调"])
     }
 
     func testWishlistEligibilityAndStatusSections() throws {

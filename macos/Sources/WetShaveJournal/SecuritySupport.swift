@@ -1,222 +1,115 @@
 import Foundation
-import CryptoKit
+import Security
 
-// MARK: - 本机私有加密凭据存储（专用于 AI API Key，独立于云盘目录，绝不在日志/错误中打印明文）
-// 存储路径：~/Library/Application Support/WetShaveJournal_Secrets/ai_key.bin
-// 目录权限 0700、文件权限 0600，AES-256-GCM 封装；彻底避免 ad-hoc 签名更新后的 macOS 钥匙串密码弹窗。
+/// Authentication boundary (RFC origin): a path is not a separate server, but a port or scheme is.
+struct AIEndpointOrigin: Hashable, Sendable {
+    let account: String
 
-enum LocalSecretStoreError: LocalizedError {
-    case ioFailed(String)
-    case unexpectedData
-    case verificationMismatch
-
-    var errorDescription: String? {
-        switch self {
-        case .ioFailed(let msg):
-            return L10n.t("本机凭据文件读写失败：\(msg)", "Local credential storage error: \(msg)")
-        case .unexpectedData:
-            return L10n.t("本机凭据文件数据格式无效或已损坏", "Invalid or corrupted local credential data")
-        case .verificationMismatch:
-            return L10n.t("本机凭据文件回读校验不一致", "Local credential read-back verification failed")
-        }
+    init?(_ raw: String) {
+        guard let url = EndpointSecurityValidator.validate(raw).url,
+              let c = URLComponents(url: url, resolvingAgainstBaseURL: false),
+              let scheme = c.scheme?.lowercased(), let encoded = c.percentEncodedHost,
+              !encoded.contains("%"), !raw.contains("\\"),
+              let host = url.host(percentEncoded: true)?.lowercased(), !host.isEmpty,
+              c.query == nil, c.fragment == nil else { return nil }
+        let port = c.port ?? (scheme == "https" ? 443 : 80)
+        guard (1...65535).contains(port) else { return nil }
+        let visibleHost = host.contains(":") && !host.hasPrefix("[") ? "[\(host)]" : host
+        let defaultPort = scheme == "https" ? 443 : 80
+        account = "\(scheme)://\(visibleHost)" + (port == defaultPort ? "" : ":\(port)")
     }
 }
 
-/// 兼容旧调用的错误别名（不再依赖 macOS 钥匙串）
 enum KeychainStoreError: LocalizedError {
-    case osStatus(Int32)
+    case osStatus(OSStatus)
     case unexpectedData
-    case verificationMismatch
-
     var errorDescription: String? {
         switch self {
         case .osStatus(let status):
-            return L10n.t("凭据存储操作失败（错误码 \(status)）", "Credential store error (\(status))")
+            L10n.t("钥匙串操作失败（错误码 \(status)）", "Keychain operation failed (\(status)).")
         case .unexpectedData:
-            return LocalSecretStoreError.unexpectedData.errorDescription
-        case .verificationMismatch:
-            return LocalSecretStoreError.verificationMismatch.errorDescription
+            L10n.t("钥匙串数据格式无效", "Invalid Keychain data.")
         }
     }
 }
 
-enum LocalSecretStore {
-    private static let secretsDirectoryName = "WetShaveJournal_Secrets"
-    private static let aiKeyFileName = "ai_key.bin"
-    private static let fileMagic: [UInt8] = [0x57, 0x53, 0x4A, 0x4B, 0x01] // "WSJK\x01"
-    private static let saltLength = 16
-    private static let appDomainPepper = "com.personal.wetshavejournal.local-secret.v1"
-
-    /// 独立于云盘同步目录（不经由 JournalRepository.defaultAppSupportDirectory()）的本机私有凭据目录
-    static var defaultSecretsDirectoryURL: URL {
-        let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
-            ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support", isDirectory: true)
-        return appSupport.appendingPathComponent(secretsDirectoryName, isDirectory: true)
+/// Separate, non-synchronizing generic-password items in the user's macOS login Keychain.
+/// No global key, journal/cloud copy, custom encryption, or plaintext fallback.
+enum KeychainStore {
+    private static func query(_ origin: AIEndpointOrigin) -> [String: Any] {
+        [kSecClass as String: kSecClassGenericPassword,
+         kSecAttrService as String: "com.personal.wetshavejournal.ai.origin.v1",
+         kSecAttrAccount as String: origin.account,
+         kSecAttrSynchronizable as String: false]
     }
 
-    static var defaultAIKeyFileURL: URL {
-        defaultSecretsDirectoryURL.appendingPathComponent(aiKeyFileName, isDirectory: false)
+    static func read(_ origin: AIEndpointOrigin) throws -> String? {
+        var attributes = query(origin)
+        attributes[kSecReturnData as String] = true
+        attributes[kSecMatchLimit as String] = kSecMatchLimitOne
+        var found: CFTypeRef?
+        let status = SecItemCopyMatching(attributes as CFDictionary, &found)
+        if status == errSecItemNotFound { return nil }
+        guard status == errSecSuccess else { throw KeychainStoreError.osStatus(status) }
+        guard let data = found as? Data, let key = String(data: data, encoding: .utf8),
+              !key.isEmpty else { throw KeychainStoreError.unexpectedData }
+        return key
     }
 
-    private static func deriveKey(salt: Data) -> SymmetricKey {
-        var material = Data(appDomainPepper.utf8)
-        material.append(0x00)
-        material.append(Data(NSUserName().utf8))
-        material.append(0x00)
-        material.append(salt)
-        let digest = SHA256.hash(data: material)
-        return SymmetricKey(data: digest)
-    }
-
-    private static func randomSalt(count: Int) -> Data {
-        var rng = SystemRandomNumberGenerator()
-        var bytes = [UInt8](repeating: 0, count: count)
-        for i in 0..<count {
-            bytes[i] = UInt8.random(in: 0...255, using: &rng)
-        }
-        return Data(bytes)
-    }
-
-    static func read(from fileURL: URL = defaultAIKeyFileURL) throws -> String? {
-        let fm = FileManager.default
-        guard fm.fileExists(atPath: fileURL.path) else {
-            return nil
-        }
-
-        let raw: Data
-        do {
-            raw = try Data(contentsOf: fileURL)
-        } catch {
-            throw LocalSecretStoreError.ioFailed(error.localizedDescription)
-        }
-
-        let headerLen = fileMagic.count + saltLength
-        // AES-GCM combined 最少需要 12B nonce + 16B tag = 28B
-        guard raw.count >= headerLen + 28 else {
-            throw LocalSecretStoreError.unexpectedData
-        }
-        let magicSlice = Array(raw.prefix(fileMagic.count))
-        guard magicSlice == fileMagic else {
-            throw LocalSecretStoreError.unexpectedData
-        }
-
-        let salt = raw.subdata(in: fileMagic.count..<headerLen)
-        let combined = raw.subdata(in: headerLen..<raw.count)
-        let key = deriveKey(salt: salt)
-
-        do {
-            let box = try AES.GCM.SealedBox(combined: combined)
-            let plaintext = try AES.GCM.open(box, using: key)
-            guard let value = String(data: plaintext, encoding: .utf8) else {
-                throw LocalSecretStoreError.unexpectedData
+    static func save(_ key: String, for origin: AIEndpointOrigin) throws {
+        let clean = key.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty else { throw KeychainStoreError.unexpectedData }
+        let identity = query(origin)
+        let value = [kSecValueData as String: Data(clean.utf8)]
+        var status = SecItemUpdate(identity as CFDictionary, value as CFDictionary)
+        if status == errSecItemNotFound {
+            status = SecItemAdd(identity.merging(value) { _, new in new } as CFDictionary, nil)
+            if status == errSecDuplicateItem {
+                status = SecItemUpdate(identity as CFDictionary, value as CFDictionary)
             }
-            return value
-        } catch let storeErr as LocalSecretStoreError {
-            throw storeErr
-        } catch {
-            throw LocalSecretStoreError.unexpectedData
         }
+        guard status == errSecSuccess else { throw KeychainStoreError.osStatus(status) }
     }
 
-    static func save(_ secret: String, to fileURL: URL = defaultAIKeyFileURL) throws {
-        let trimmed = secret.trimmingCharacters(in: .whitespacesAndNewlines)
-        if trimmed.isEmpty {
-            try delete(at: fileURL)
-            return
-        }
-
-        let fm = FileManager.default
-        let dir = fileURL.deletingLastPathComponent()
-        do {
-            try fm.createDirectory(
-                at: dir,
-                withIntermediateDirectories: true,
-                attributes: [.posixPermissions: 0o700]
-            )
-            try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: dir.path)
-        } catch {
-            throw LocalSecretStoreError.ioFailed(error.localizedDescription)
-        }
-
-        let salt = randomSalt(count: saltLength)
-        let key = deriveKey(salt: salt)
-        let payload: Data
-        do {
-            let sealed = try AES.GCM.seal(Data(trimmed.utf8), using: key)
-            guard let combined = sealed.combined else {
-                throw LocalSecretStoreError.unexpectedData
-            }
-            var buffer = Data(fileMagic)
-            buffer.append(salt)
-            buffer.append(combined)
-            payload = buffer
-        } catch let storeErr as LocalSecretStoreError {
-            throw storeErr
-        } catch {
-            throw LocalSecretStoreError.ioFailed(error.localizedDescription)
-        }
-
-        let tmpURL = dir.appendingPathComponent(".\(fileURL.lastPathComponent).\(UUID().uuidString.prefix(10)).tmp")
-        do {
-            let fd = open(tmpURL.path, O_WRONLY | O_CREAT | O_EXCL, S_IRUSR | S_IWUSR)
-            guard fd >= 0 else {
-                throw LocalSecretStoreError.ioFailed(String(cString: strerror(errno)))
-            }
-            let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
-            try handle.write(contentsOf: payload)
-            try handle.synchronize()
-            try handle.close()
-
-            try fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: tmpURL.path)
-            if rename(tmpURL.path, fileURL.path) != 0 {
-                let errStr = String(cString: strerror(errno))
-                try? fm.removeItem(at: tmpURL)
-                throw LocalSecretStoreError.ioFailed(errStr)
-            }
-            try fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: fileURL.path)
-        } catch let storeErr as LocalSecretStoreError {
-            try? fm.removeItem(at: tmpURL)
-            throw storeErr
-        } catch {
-            try? fm.removeItem(at: tmpURL)
-            throw LocalSecretStoreError.ioFailed(error.localizedDescription)
-        }
+    static func delete(_ origin: AIEndpointOrigin) throws {
+        let status = SecItemDelete(query(origin) as CFDictionary)
+        guard status == errSecSuccess || status == errSecItemNotFound else { throw KeychainStoreError.osStatus(status) }
     }
 
-    static func delete(at fileURL: URL = defaultAIKeyFileURL) throws {
-        let fm = FileManager.default
-        guard fm.fileExists(atPath: fileURL.path) else { return }
-        do {
-            try fm.removeItem(at: fileURL)
-        } catch {
-            throw LocalSecretStoreError.ioFailed(error.localizedDescription)
-        }
-    }
-
-    /// 脱敏任意错误/日志文本中的真实 API Key，杜绝敏感凭据外泄
     static func redactSecret(_ secret: String, in text: String) -> String {
         let clean = secret.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard clean.count >= 6 else { return text }
+        guard !clean.isEmpty else { return text }
         return text.replacingOccurrences(of: clean, with: "[REDACTED]")
     }
 }
 
-/// 兼容桥接层：统一委托给本机私有加密文件（彻底停止访问系统钥匙串，消除密码弹窗）
-enum KeychainStore {
-    static func read() throws -> String? {
-        try LocalSecretStore.read()
-    }
+/// Injection boundary: tests use in-memory values, never the user's Keychain.
+struct AIKeyVault {
+    var read: (AIEndpointOrigin) throws -> String?
+    var save: (String, AIEndpointOrigin) throws -> Void
+    var remove: (AIEndpointOrigin) throws -> Void
+    static let loginKeychain = AIKeyVault(read: KeychainStore.read, save: KeychainStore.save, remove: KeychainStore.delete)
+}
 
-    static func save(_ secret: String) throws {
-        try LocalSecretStore.save(secret)
+/// These earlier formats had no provable destination. Never decrypt, load, or move their contents.
+/// Cleanup is available separately, only after the user explicitly confirms it.
+enum LegacyAICredentials {
+    static let defaultsKey = "WetShaveJournal.AI.APIKey"
+    static var fileURL: URL {
+        FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Library/Application Support/WetShaveJournal_Secrets/ai_key.bin")
     }
-
-    static func delete() throws {
-        try LocalSecretStore.delete()
+    static func exist(defaults: UserDefaults = .standard, at url: URL = fileURL) -> Bool {
+        defaults.object(forKey: defaultsKey) != nil || FileManager.default.fileExists(atPath: url.path)
     }
-
-    static func redactSecret(_ secret: String, in text: String) -> String {
-        LocalSecretStore.redactSecret(secret, in: text)
+    static func remove(defaults: UserDefaults = .standard, at url: URL = fileURL) throws {
+        if FileManager.default.fileExists(atPath: url.path) {
+            // Never recurse into an unexpected folder at the former credential file path.
+            let v = try url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
+            guard v.isRegularFile == true, v.isSymbolicLink != true else { throw KeychainStoreError.unexpectedData }
+            try FileManager.default.removeItem(at: url)
+        }
+        defaults.removeObject(forKey: defaultsKey)
     }
 }
 

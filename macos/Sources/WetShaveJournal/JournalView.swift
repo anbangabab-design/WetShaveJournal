@@ -1,6 +1,6 @@
 import SwiftUI
 import AppKit
-import Accelerate
+import UniformTypeIdentifiers
 
 struct JournalFilters {
     var searchText = ""
@@ -18,6 +18,7 @@ struct JournalFilters {
 
     func apply(to entries: [JournalEntry], snapshot: StatisticsSnapshot) -> [JournalEntry] {
         let q = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if q.isEmpty && interval == nil && result == nil && irritation == nil { return entries }
         let parsedMap = snapshot.parsedProcessByEntryID
         return entries.filter { entry in
             if let interval, snapshot.intervalByEntryID[entry.id] != interval { return false }
@@ -53,6 +54,7 @@ struct JournalView: View {
     let onCreateNew: () -> Void
 
     @State private var selectedEntryID: String?
+    @FocusState private var focusedEntryID: String?
     @State private var editingEntry: JournalEntry? = nil
     @State private var sharingEntry: JournalEntry? = nil
     @State private var inspectingGearItem: GearItem? = nil
@@ -79,17 +81,6 @@ struct JournalView: View {
 
     private var entriesByDate: [String: [JournalEntry]] {
         store.statisticsSnapshot.entriesByDate
-    }
-
-    private var filteredEntries: [JournalEntry] {
-        filters.apply(to: store.database.entries, snapshot: store.statisticsSnapshot)
-    }
-
-    private var activeEntry: JournalEntry? {
-        if let id = selectedEntryID, let match = filteredEntries.first(where: { $0.id == id }) {
-            return match
-        }
-        return filteredEntries.first
     }
 
     private var resultTitle: String { L10n.t("效果", "Result") }
@@ -133,7 +124,7 @@ struct JournalView: View {
     }
 
     @ViewBuilder
-    private var listPane: some View {
+    private func listPane(entries: [JournalEntry], activeEntry: JournalEntry?) -> some View {
         VStack(spacing: 0) {
             VStack(spacing: 10) {
                 HStack(spacing: 8) {
@@ -245,7 +236,7 @@ struct JournalView: View {
                     }
 
                     Spacer()
-                    Text(L10n.t("\(filteredEntries.count) 篇", "\(filteredEntries.count)"))
+                    Text(L10n.t("\(entries.count) 篇", "\(entries.count)"))
                         .font(.system(size: 13.5, design: .monospaced))
                         .foregroundStyle(.secondary)
                 }
@@ -255,7 +246,7 @@ struct JournalView: View {
 
             Divider()
 
-            if filteredEntries.isEmpty {
+            if entries.isEmpty {
                 VStack {
                     Spacer(minLength: 0)
                     ContentUnavailableView(
@@ -276,50 +267,8 @@ struct JournalView: View {
                 ScrollViewReader { proxy in
                     ScrollView {
                         LazyVStack(spacing: 11) {
-                            ForEach(filteredEntries) { entry in
-                                EntryRowCard(
-                                    entry: entry,
-                                    isSelected: !usesCompactSingleColumn && activeEntry?.id == entry.id
-                                )
-                                .id(entry.id)
-                                .onTapGesture(count: 2) {
-                                    selectedEntryID = entry.id
-                                    if usesCompactSingleColumn { compactShowingDetail = true }
-                                    editingEntry = entry
-                                }
-                                .onTapGesture(count: 1) {
-                                    selectedEntryID = entry.id
-                                    if usesCompactSingleColumn { compactShowingDetail = true }
-                                }
-                                .contextMenu {
-                                    Button {
-                                        selectedEntryID = entry.id
-                                        editingEntry = entry
-                                    } label: {
-                                        Label(L10n.t("编辑", "Edit"), systemImage: "pencil")
-                                    }
-                                    Menu {
-                                        ForEach(SOTDTextExportFormat.allCases) { format in
-                                            Button(format.menuTitle) {
-                                                copySOTD(entry, format: format)
-                                            }
-                                        }
-                                    } label: {
-                                        Label(L10n.t("复制文案", "Copy Text"), systemImage: "doc.on.doc")
-                                    }
-                                    Button {
-                                        selectedEntryID = entry.id
-                                        sharingEntry = entry
-                                    } label: {
-                                        Label(L10n.t("生成分享图", "Share Card"), systemImage: "photo.artframe")
-                                    }
-                                    Divider()
-                                    Button(role: .destructive) {
-                                        entryToDelete = entry
-                                    } label: {
-                                        Label(L10n.t("删除", "Delete"), systemImage: "trash")
-                                    }
-                                }
+                            ForEach(entries) { entry in
+                                entryRow(entry, entries: entries, activeEntryID: activeEntry?.id, proxy: proxy)
                             }
                         }
                         .padding(11)
@@ -338,8 +287,80 @@ struct JournalView: View {
         }
     }
 
+    private func openEntry(_ entry: JournalEntry, editing: Bool = false) {
+        selectedEntryID = entry.id
+        focusedEntryID = entry.id
+        if usesCompactSingleColumn { compactShowingDetail = true }
+        if editing { editingEntry = entry }
+    }
+
+    private func moveSelection(from id: String, by step: Int, entries: [JournalEntry], proxy: ScrollViewProxy) -> KeyPress.Result {
+        guard let index = entries.firstIndex(where: { $0.id == id }) else { return .ignored }
+        let next = index + step
+        guard entries.indices.contains(next) else { return .handled }
+        let nextID = entries[next].id
+        selectedEntryID = nextID
+        proxy.scrollTo(nextID)
+        focusedEntryID = nextID
+        return .handled
+    }
+
+    private func entryRow(_ entry: JournalEntry, entries: [JournalEntry], activeEntryID: String?, proxy: ScrollViewProxy) -> some View {
+        let selected = usesCompactSingleColumn ? focusedEntryID == entry.id : activeEntryID == entry.id
+        return EntryRowCard(entry: entry, isSelected: selected)
+            .id(entry.id)
+            .focusable(interactions: .activate)
+            .focused($focusedEntryID, equals: entry.id)
+            .onKeyPress(keys: [.upArrow, .downArrow, .return, .space]) { press in
+                guard press.modifiers.intersection([.command, .control, .option, .shift]).isEmpty else { return .ignored }
+                switch press.key {
+                case .upArrow: return moveSelection(from: entry.id, by: -1, entries: entries, proxy: proxy)
+                case .downArrow: return moveSelection(from: entry.id, by: 1, entries: entries, proxy: proxy)
+                case .return, .space:
+                    if press.phase == .down { openEntry(entry) }
+                    return .handled
+                default: return .ignored
+                }
+            }
+            .onTapGesture(count: 2) { openEntry(entry, editing: true) }
+            .onTapGesture { openEntry(entry) }
+            .accessibilityElement(children: .combine)
+            .accessibilityAddTraits(.isButton)
+            .accessibilityAddTraits(selected ? .isSelected : [])
+            .accessibilityAction { openEntry(entry) }
+            .contextMenu {
+                Button {
+                    selectedEntryID = entry.id
+                    editingEntry = entry
+                } label: {
+                    Label(L10n.t("编辑", "Edit"), systemImage: "pencil")
+                }
+                Menu {
+                    ForEach(SOTDTextExportFormat.allCases) { format in
+                        Button(format.menuTitle) {
+                            copySOTD(entry, format: format)
+                        }
+                    }
+                } label: {
+                    Label(L10n.t("复制文案", "Copy Text"), systemImage: "doc.on.doc")
+                }
+                Button {
+                    selectedEntryID = entry.id
+                    sharingEntry = entry
+                } label: {
+                    Label(L10n.t("生成分享图", "Share Card"), systemImage: "photo.artframe")
+                }
+                Divider()
+                Button(role: .destructive) {
+                    entryToDelete = entry
+                } label: {
+                    Label(L10n.t("删除", "Delete"), systemImage: "trash")
+                }
+            }
+    }
+
     @ViewBuilder
-    private func detailPane(showBackButton: Bool) -> some View {
+    private func detailPane(entry activeEntry: JournalEntry?, showBackButton: Bool) -> some View {
         if let entry = activeEntry {
             EntryDetailPane(
                 entry: entry,
@@ -392,19 +413,21 @@ struct JournalView: View {
 
     var body: some View {
         let _ = store.language
+        let entries = filters.apply(to: store.database.entries, snapshot: store.statisticsSnapshot)
+        let activeEntry = selectedEntryID.flatMap { id in entries.first(where: { $0.id == id }) } ?? entries.first
         Group {
             if usesCompactSingleColumn {
                 if compactShowingDetail && activeEntry != nil {
-                    detailPane(showBackButton: true)
+                    detailPane(entry: activeEntry, showBackButton: true)
                 } else {
-                    listPane
+                    listPane(entries: entries, activeEntry: activeEntry)
                 }
             } else {
                 HSplitView {
-                    listPane
+                    listPane(entries: entries, activeEntry: activeEntry)
                         .frame(minWidth: 250, idealWidth: 315, maxWidth: 400, maxHeight: .infinity, alignment: .top)
 
-                    detailPane(showBackButton: false)
+                    detailPane(entry: activeEntry, showBackButton: false)
                         .frame(minWidth: 340, maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
                 }
             }
@@ -481,7 +504,7 @@ struct JournalView: View {
         guard let jump = JournalEntryJump(
             entryID: entryID,
             entries: store.database.entries,
-            visibleEntries: filteredEntries
+            visibleEntries: filters.apply(to: store.database.entries, snapshot: store.statisticsSnapshot)
         ) else {
             store.showToast(L10n.t("找不到这篇 SOTD 记录", "This SOTD entry could not be found"))
             return
@@ -565,24 +588,33 @@ private struct EntryRowCard: View {
     private var dateLabel: some View {
         Text(entry.date)
             .font(.system(size: 13.5, weight: .medium, design: .rounded))
-            .foregroundStyle(isSelected ? ShaveTheme.accent.opacity(0.92) : .secondary)
+            .foregroundStyle(isSelected ? ShaveTheme.readableInk(ShaveTheme.accent, scheme: scheme) : .secondary)
             .fixedSize()
     }
 
     private func statusLabels(_ proc: ParsedProcess) -> some View {
-        HStack(spacing: 4) {
+        let hasIssue = entry.hasSyncConflict == true || entry.suspectedDuplicate == true
+        return HStack(spacing: 6) {
             if entry.hasSyncConflict == true {
                 TagPill(text: L10n.t("同步冲突", "Conflict"), color: ShaveTheme.crimson)
             } else if entry.suspectedDuplicate == true {
                 TagPill(text: L10n.t("疑似重复", "Dup?"), color: ShaveTheme.amber)
             }
             if let irr = proc.irritation {
-                TagPill(text: irr.displayName, color: ShaveTheme.irritationColor(irr))
+                Text(irr.displayName)
+                    .foregroundStyle(irr == .painless ? Color.secondary
+                                     : ShaveTheme.readableInk(ShaveTheme.irritationColor(irr), scheme: scheme))
             }
             if let res = proc.result {
-                TagPill(text: res.displayName, color: ShaveTheme.forest, filled: res == .bbs)
+                if res == .bbs && !hasIssue {
+                    TagPill(text: res.displayName, color: ShaveTheme.forest, filled: true)
+                } else {
+                    Text(res.displayName).foregroundStyle(.secondary)
+                }
             }
         }
+        .font(.system(size: 12, weight: .medium))
+        .accessibilityElement(children: .combine)
     }
 
     var body: some View {
@@ -661,12 +693,8 @@ private struct EntryDetailPane: View {
     let onSelectHistoryEntry: (String) -> Void
 
     @State private var setupGridWidth: CGFloat = 600
-    @State private var detailContentWidth: CGFloat = 0
-    @State private var lightboxPresentation: PhotoLightboxPresentation? = nil
 
     private let columnSpacing: CGFloat = 12
-    private let overviewInset: CGFloat = 14
-    private let photoRailWidth: CGFloat = 42
 
     private struct SetupTileEntry: Identifiable {
         let id: String
@@ -739,138 +767,8 @@ private struct EntryDetailPane: View {
         }
     }
 
-    @ViewBuilder
-    private func entryOverview(photoSet: PhotoSet, process: ParsedProcess) -> some View {
-        let hashes = photoSet.orderedActiveHashes
-        let flow = ShaveProcessSection(entry: entry, process: process)
-        let wide = detailContentWidth >= 560
-        let twoColumns = wide && !hashes.isEmpty && flow.hasContent
-        let cardWidth = twoColumns ? (detailContentWidth - columnSpacing) / 2 : detailContentWidth
-        let layout = twoColumns
-            ? AnyLayout(HStackLayout(alignment: .top, spacing: columnSpacing))
-            : AnyLayout(VStackLayout(alignment: .leading, spacing: columnSpacing))
-
-        if !hashes.isEmpty || flow.hasContent {
-            layout {
-                if !hashes.isEmpty {
-                    SectionCard(inset: overviewInset, fillsHeight: twoColumns) {
-                        photoStrip(hashes: hashes, cover: photoSet.effectiveCover,
-                                   width: cardWidth - overviewInset * 2, heightLimit: wide ? 162 : 145)
-                    }
-                    .frame(width: twoColumns ? cardWidth : nil)
-                }
-                if flow.hasContent {
-                    SectionCard(inset: overviewInset, fillsHeight: twoColumns) { flow }
-                        .frame(width: twoColumns ? cardWidth : nil)
-                }
-            }
-            .fixedSize(horizontal: false, vertical: true)
-        }
-    }
-
-    private func photoStrip(hashes: [String], cover: String?, width: CGFloat, heightLimit: CGFloat) -> some View {
-        let railSpacing: CGFloat = 8
-        let availableWidth = max(1, width - (hashes.count > 1 ? photoRailWidth + railSpacing : 0))
-        let previewWidth = min(availableWidth, heightLimit * 16 / 10)
-        let previewHeight = previewWidth * 10 / 16
-        let visibleCount = hashes.count > 4 ? 2 : min(3, hashes.count - 1)
-        let railCount = CGFloat(visibleCount + (hashes.count > 4 ? 1 : 0))
-        let railSize = min(photoRailWidth, max(1, (previewHeight + 6) / max(1, railCount) - 6))
-
-        return VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 6) {
-                Text(L10n.t("照片", "Photos"))
-                    .font(.system(size: 15, weight: .semibold))
-                if hashes.count > 1 {
-                    TagPill(text: "\(hashes.count)", neutral: true)
-                        .fixedSize()
-                }
-            }
-            .frame(height: 23, alignment: .leading)
-
-            HStack(spacing: railSpacing) {
-                photoTile(hashes: hashes, index: 0, cover: cover, width: previewWidth, height: previewHeight, isPreview: true)
-                if hashes.count > 1 {
-                    VStack(spacing: 6) {
-                        ForEach(1..<(visibleCount + 1), id: \.self) { index in
-                            photoTile(hashes: hashes, index: index, cover: cover,
-                                      width: railSize, height: railSize, isPreview: false)
-                        }
-                        if hashes.count > 4 {
-                            Button {
-                                openEntryPhoto(hashes: hashes, cover: cover, index: visibleCount + 1)
-                            } label: {
-                                Text("+\(hashes.count - visibleCount - 1)")
-                                    .font(.system(size: 12, weight: .semibold))
-                                    .foregroundStyle(.secondary)
-                                    .frame(width: railSize, height: railSize)
-                                    .background(ShaveTheme.subtleSurface(scheme), in: RoundedRectangle(cornerRadius: 7))
-                                    .overlay {
-                                        RoundedRectangle(cornerRadius: 7)
-                                            .strokeBorder(ShaveTheme.cardBorder(scheme))
-                                    }
-                            }
-                            .buttonStyle(.plain)
-                            .accessibilityLabel(L10n.t("查看其余照片", "View more photos"))
-                        }
-                    }
-                }
-            }
-            .frame(maxWidth: .infinity)
-        }
-    }
-
-    private func photoTile(
-        hashes: [String], index: Int, cover: String?, width: CGFloat, height: CGFloat, isPreview: Bool
-    ) -> some View {
-        let hash = hashes[index]
-        return StoredPhotoThumbnailLoader(hash: hash, pixels: isPreview ? 768 : 128) { state in
-            switch state {
-            case .loading:
-                ProgressView()
-                    .controlSize(.small)
-                    .frame(width: width, height: height)
-                    .background(ShaveTheme.subtleSurface(scheme), in: RoundedRectangle(cornerRadius: 10))
-            case .ready(let image):
-                Button {
-                    openEntryPhoto(hashes: hashes, cover: cover, index: index)
-                } label: {
-                    EntryDetailPhotoPreview(image: image, width: width, height: height,
-                                            fitsComposition: isPreview, showsCover: hashes.count > 1 && hash == cover)
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel(L10n.t("查看第 \(index + 1) 张照片", "View photo \(index + 1)"))
-                .help(L10n.t("点击打开灯箱查看大图", "Open in Lightbox"))
-            case .pendingSync:
-                if isPreview {
-                    PendingSyncPhotoTile(width: width, height: height)
-                } else {
-                    Button {
-                        openEntryPhoto(hashes: hashes, cover: cover, index: index)
-                    } label: {
-                        Image(systemName: "icloud.and.arrow.down")
-                            .foregroundStyle(ShaveTheme.amber)
-                            .frame(width: width, height: height)
-                            .background(ShaveTheme.subtleSurface(scheme), in: RoundedRectangle(cornerRadius: 7))
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel(L10n.t("第 \(index + 1) 张照片待同步", "Photo \(index + 1) pending sync"))
-                }
-            }
-        }
-    }
-
-    private func openEntryPhoto(hashes: [String], cover: String?, index: Int) {
-        lightboxPresentation = PhotoLightboxPresentation(
-            items: hashes.map { LightboxPhotoItem(id: $0, source: .stored(hash: $0), isCover: $0 == cover) },
-            initialIndex: index,
-            title: "SOTD · \(entry.date)"
-        )
-    }
-
     var body: some View {
         let proc = store.parsedProcess(for: entry)
-        let photoSet = store.entryPhotoSet(for: entry.id)
         let setupTiles = buildPairedSetupTiles()
         let setupColumnCount = setupGridWidth >= 480 ? 2 : 1
         let setupColumns = Array(repeating: GridItem(.flexible(), spacing: columnSpacing), count: setupColumnCount)
@@ -908,7 +806,13 @@ private struct EntryDetailPane: View {
                     }
                 }
 
-                entryOverview(photoSet: photoSet, process: proc)
+                EntryOverviewLayout(spacing: columnSpacing) {
+                    EntryDetailPhotoCard(entry: entry)
+                        .id(entry.id)
+                    SectionCard(inset: 14, fillsHeight: true) {
+                        ShaveProcessSection(entry: entry, process: proc)
+                    }
+                }
 
                 // 器材组合双列配对网格（窄窗自动回退单列）
                 SectionCard {
@@ -962,104 +866,241 @@ private struct EntryDetailPane: View {
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { detailContentWidth = $0 }
             .padding(22)
-        }
-        .sheet(item: $lightboxPresentation) { presentation in
-            PhotoLightboxView(presentation: presentation)
-                .environmentObject(store)
         }
     }
 }
 
-private struct EntryDetailPhotoPreview: View {
-    @Environment(\.colorScheme) private var scheme
-    @State private var isHovered = false
+private struct EntryOverviewLayout: Layout {
+    let spacing: CGFloat
+    private let wideThreshold: CGFloat = 560
 
-    private static let backdropCache: NSCache<CGImage, CGImage> = {
-        let cache = NSCache<CGImage, CGImage>()
-        cache.countLimit = 16
-        return cache
+    private func cardSizes(width: CGFloat, subviews: Subviews) -> (photo: CGSize, process: CGSize, sideBySide: Bool) {
+        let sideBySide = width >= wideThreshold
+        let cardWidth = sideBySide ? (width - spacing) / 2 : width
+        let proposal = ProposedViewSize(width: cardWidth, height: nil)
+        let photoHeight = subviews[0].sizeThatFits(proposal).height
+        let processHeight = subviews[1].sizeThatFits(proposal).height
+        let rowHeight = max(photoHeight, processHeight)
+        return (
+            CGSize(width: cardWidth, height: sideBySide ? rowHeight : photoHeight),
+            CGSize(width: cardWidth, height: sideBySide ? rowHeight : processHeight),
+            sideBySide
+        )
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let width = proposal.width.flatMap { $0.isFinite ? $0 : nil } ?? wideThreshold
+        let cards = cardSizes(width: width, subviews: subviews)
+        let height = cards.sideBySide ? cards.photo.height : cards.photo.height + spacing + cards.process.height
+        return CGSize(width: width, height: height)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let cards = cardSizes(width: bounds.width, subviews: subviews)
+        let processOrigin = cards.sideBySide
+            ? CGPoint(x: bounds.minX + cards.photo.width + spacing, y: bounds.minY)
+            : CGPoint(x: bounds.minX, y: bounds.minY + cards.photo.height + spacing)
+        subviews[0].place(at: bounds.origin, anchor: .topLeading, proposal: ProposedViewSize(cards.photo))
+        subviews[1].place(at: processOrigin, anchor: .topLeading, proposal: ProposedViewSize(cards.process))
+    }
+}
+
+private struct EntryDetailPhotoCard: View {
+    @EnvironmentObject private var store: JournalStore
+    @Environment(\.colorScheme) private var scheme
+
+    let entry: JournalEntry
+
+    @AppStorage("wsj.journal.showFullPhoto") private var showsFullComposition = false
+    @State private var selectedHash: String?
+    @State private var isHovered = false
+    @State private var isDropTargeted = false
+    @State private var lightboxPresentation: PhotoLightboxPresentation?
+
+    private let shape = RoundedRectangle(cornerRadius: 15, style: .continuous)
+
+    private static let placeholderImage: NSImage? = {
+        let mainURL = Bundle.main.url(forResource: "sotd_placeholder", withExtension: "png")
+        #if SWIFT_PACKAGE
+        let url = mainURL ?? Bundle.module.url(forResource: "sotd_placeholder", withExtension: "png")
+        #else
+        let url = mainURL
+        #endif
+        return url.flatMap { NSImage(contentsOf: $0) }
     }()
 
-    let image: CGImage
-    let width: CGFloat
-    let height: CGFloat
-    let fitsComposition: Bool
-    let showsCover: Bool
-
     var body: some View {
-        let photo = Image(decorative: image, scale: 1).resizable().interpolation(.high)
-        let shape = RoundedRectangle(cornerRadius: fitsComposition ? 10 : 7)
+        let photoSet = store.entryPhotoSet(for: entry.id)
+        let hashes = photoSet.orderedActiveHashes
+        let index = selectedHash.flatMap { hashes.firstIndex(of: $0) } ?? 0
 
-        Color.clear
-            .frame(width: width, height: height)
+        shape.fill(ShaveTheme.cardBackground(scheme))
+            .frame(minHeight: 190, maxHeight: .infinity)
             .overlay {
-                if fitsComposition {
-                    ZStack {
-                        Image(decorative: blurredBackdrop(), scale: 1)
-                            .resizable()
-                            .interpolation(.high)
-                            .scaledToFill()
-                            .frame(width: width, height: height)
-                            .clipped()
-                            .saturation(0.60)
-                            .overlay(scheme == .dark ? Color.black.opacity(0.40) : Color.white.opacity(0.24))
-                        photo.scaledToFit().frame(width: width, height: height)
-                    }
+                if hashes.isEmpty {
+                    emptyCard
                 } else {
-                    photo.scaledToFill()
+                    photo(hashes: hashes, index: index, cover: photoSet.effectiveCover)
+                }
+            }
+            .overlay(alignment: .bottomTrailing) {
+                if hashes.count > 1 {
+                    nextPhotoButton(hashes: hashes, index: index)
+                        .padding(11)
                 }
             }
             .clipShape(shape)
-            .overlay(alignment: .topLeading) {
-                if showsCover {
-                    Label(L10n.t("主图", "Cover"), systemImage: "star.fill")
-                        .font(.system(size: 10, weight: .semibold))
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 7)
-                        .padding(.vertical, 3)
-                        .background(.black.opacity(0.57), in: Capsule())
-                        .padding(6)
-                }
+            .sheet(item: $lightboxPresentation) { presentation in
+                PhotoLightboxView(presentation: presentation)
+                    .environmentObject(store)
             }
-            .overlay {
-                shape.strokeBorder(isHovered ? ShaveTheme.accent : ShaveTheme.cardBorder(scheme),
-                                   lineWidth: isHovered ? 1.5 : 1)
-            }
-            .contentShape(shape)
-            .onHover { isHovered = $0 }
     }
 
-    private func blurredBackdrop() -> CGImage {
-        if let cached = Self.backdropCache.object(forKey: image) { return cached }
+    private var emptyCard: some View {
+        let help = L10n.t("添加或拖入 SOTD 照片", "Add or drop SOTD photos")
 
-        // Process a small copy so the backdrop stays soft at any preview size.
-        let factor = min(1, 64.0 / Double(max(image.width, image.height)))
-        let width = max(1, Int((Double(image.width) * factor).rounded()))
-        let height = max(1, Int((Double(image.height) * factor).rounded()))
-        let colorSpace = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
-        guard let canvas = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8,
-                                     bytesPerRow: 0, space: colorSpace, bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue),
-              let pixels = canvas.data else { return image }
-        canvas.interpolationQuality = .high
-        canvas.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
-
-        var source = vImage_Buffer(data: pixels, height: vImagePixelCount(height), width: vImagePixelCount(width),
-                                   rowBytes: canvas.bytesPerRow)
-        let kernelWidth = UInt32(min(29, ((width - 1) / 2) * 2 + 1))
-        let kernelHeight = UInt32(min(29, ((height - 1) / 2) * 2 + 1))
-        var storage = [UInt8](repeating: 0, count: canvas.bytesPerRow * height)
-        storage.withUnsafeMutableBytes { buffer in
-            guard let data = buffer.baseAddress else { return }
-            var destination = vImage_Buffer(data: data, height: source.height, width: source.width, rowBytes: source.rowBytes)
-            let status = vImageTentConvolve_ARGB8888(&source, &destination, nil, 0, 0, kernelHeight, kernelWidth, nil,
-                                                    vImage_Flags(kvImageEdgeExtend))
-            if status == kvImageNoError { pixels.copyMemory(from: data, byteCount: buffer.count) }
+        return Button {
+            let urls = PhotoInputHelper.pickMultiplePhotoURLs(title: L10n.t("选择 SOTD 照片", "Choose SOTD Photos"))
+            if !urls.isEmpty {
+                Task { await store.attachPhotos(payloads: urls.map { .fileURL($0) }, toEntry: entry.id) }
+            }
+        } label: {
+            Color.clear
+                .overlay {
+                    if let image = Self.placeholderImage {
+                        Image(nsImage: image)
+                            .renderingMode(.template)
+                            .resizable()
+                            .scaledToFit()
+                            .frame(maxWidth: 220, maxHeight: 150)
+                            .foregroundStyle(Color.secondary.opacity(0.32))
+                    }
+                }
+                .overlay(alignment: .bottomTrailing) {
+                    Image(systemName: "plus")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(isHovered || isDropTargeted ? Color.primary : Color.secondary)
+                        .frame(width: 30, height: 30)
+                        .background(ShaveTheme.subtleSurface(scheme), in: Circle())
+                        .padding(11)
+                }
+                .contentShape(shape)
         }
-        let preview = canvas.makeImage() ?? image
-        Self.backdropCache.setObject(preview, forKey: image)
-        return preview
+        .buttonStyle(.plain)
+        .overlay {
+            shape.strokeBorder(isDropTargeted ? ShaveTheme.accent : ShaveTheme.cardBorder(scheme))
+                .allowsHitTesting(false)
+        }
+        .onHover { isHovered = $0 }
+        .help(help)
+        .accessibilityLabel(help)
+        .disabled(store.isReadOnlyProtected)
+        .onDrop(of: [.fileURL, .image], isTargeted: $isDropTargeted) { providers in
+            guard !store.isReadOnlyProtected else { return false }
+            return PhotoInputHelper.extractDroppedPayloads(from: providers) { [store, entryID = entry.id] payloads in
+                Task { @MainActor in
+                    await store.attachPhotos(payloads: payloads, toEntry: entryID)
+                }
+            }
+        }
+    }
+
+    private func photo(hashes: [String], index: Int, cover: String?) -> some View {
+        StoredPhotoThumbnailLoader(hash: hashes[index], pixels: 1280) { state in
+            switch state {
+            case .loading:
+                ProgressView().controlSize(.small)
+            case .ready(let image):
+                Button {
+                    lightboxPresentation = PhotoLightboxPresentation(
+                        items: hashes.map { LightboxPhotoItem(id: $0, source: .stored(hash: $0), isCover: $0 == cover) },
+                        initialIndex: index,
+                        title: "SOTD · \(entry.date)"
+                    )
+                } label: {
+                    photoPreview(image)
+                        .contentShape(shape)
+                }
+                .buttonStyle(.plain)
+                .help(L10n.t("点击打开灯箱查看大图", "Open in Lightbox"))
+                .accessibilityLabel(L10n.t("查看第 \(index + 1) 张照片", "View photo \(index + 1)"))
+                .overlay(alignment: .bottomLeading) {
+                    compositionButton.padding(11)
+                }
+            case .pendingSync:
+                PendingSyncPhotoTile()
+            }
+        }
+    }
+
+    private func photoPreview(_ image: CGImage) -> some View {
+        let picture = Image(decorative: image, scale: 1).resizable().interpolation(.high)
+        return GeometryReader { geo in
+            let size = geo.size
+            let mismatch = abs(CGFloat(image.width) / CGFloat(image.height) - size.width / max(1, size.height)) > 0.02
+            if showsFullComposition {
+                ZStack {
+                    if mismatch {
+                        picture
+                            .scaledToFill()
+                            .frame(width: size.width, height: size.height)
+                            .clipped()
+                            .scaleEffect(1.12)
+                            .blur(radius: 22)
+                            .overlay(Color.black.opacity(scheme == .dark ? 0.30 : 0.14))
+                    }
+                    picture
+                        .scaledToFit()
+                        .frame(width: size.width, height: size.height)
+                }
+                .frame(width: size.width, height: size.height)
+                .clipped()
+            } else {
+                picture
+                    .scaledToFill()
+                    .frame(width: size.width, height: size.height)
+                    .clipped()
+            }
+        }
+    }
+
+    private var compositionButton: some View {
+        let action = showsFullComposition ? L10n.t("铺满照片", "Fill Card") : L10n.t("查看完整构图", "Show Whole Photo")
+        return Button {
+            showsFullComposition.toggle()
+        } label: {
+            Image(systemName: showsFullComposition ? "arrow.up.left.and.arrow.down.right" : "arrow.down.right.and.arrow.up.left")
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(.white)
+                .frame(width: 30, height: 30)
+                .background(.black.opacity(0.65), in: Circle())
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .help(action)
+        .accessibilityLabel(action)
+        .accessibilityValue(showsFullComposition ? L10n.t("当前完整构图", "Showing Whole Photo") : L10n.t("当前铺满", "Filling Card"))
+    }
+
+    private func nextPhotoButton(hashes: [String], index: Int) -> some View {
+        Button {
+            selectedHash = hashes[(index + 1) % hashes.count]
+        } label: {
+            HStack(spacing: 5) {
+                Text("\(index + 1)/\(hashes.count)").monospacedDigit()
+                Image(systemName: "chevron.right")
+            }
+            .font(.system(size: 11, weight: .semibold))
+            .foregroundStyle(.white)
+            .padding(.horizontal, 9)
+            .padding(.vertical, 6)
+            .background(.black.opacity(0.55), in: Capsule())
+        }
+        .buttonStyle(.plain)
+        .help(L10n.t("下一张照片", "Next Photo"))
+        .accessibilityLabel(L10n.t("下一张照片", "Next Photo"))
+        .accessibilityValue("\(index + 1)/\(hashes.count)")
     }
 }
 
@@ -1308,9 +1349,8 @@ private struct ShaveProcessSection: View {
         !process.passes.isEmpty || process.result != nil || process.irritation != nil
     }
 
-    var hasContent: Bool { hasSummary || !preparation.isEmpty }
-
     var body: some View {
+        let details = preparation
         VStack(alignment: .leading, spacing: 8) {
             Text(L10n.t("剃须流程", "Shave Process"))
                 .font(.system(size: 15, weight: .semibold))
@@ -1320,13 +1360,16 @@ private struct ShaveProcessSection: View {
                 summary
             }
 
-            let details = preparation
             if !details.isEmpty {
                 LazyVGrid(columns: Array(repeating: GridItem(.flexible(minimum: 0), spacing: 6), count: 2), spacing: 6) {
                     ForEach(details) { detail in
                         preparationTile(detail)
                     }
                 }
+            } else if !hasSummary {
+                Text(L10n.t("本篇未记录剃须流程", "No shave process recorded"))
+                    .font(.system(size: 13))
+                    .foregroundStyle(.secondary)
             }
         }
     }
@@ -1342,9 +1385,11 @@ private struct ShaveProcessSection: View {
                             highlight: process.result == .bbs, help: process.result?.fullDescription)
             }
         }
-        .padding(7)
+        .padding(.bottom, 7)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(ShaveTheme.subtleSurface(scheme), in: RoundedRectangle(cornerRadius: 9))
+        .overlay(alignment: .bottom) {
+            Rectangle().fill(ShaveTheme.cardBorder(scheme)).frame(height: 1)
+        }
     }
 
     private func summaryPill(title: String, detail: String, highlight: Bool = false, help: String? = nil) -> some View {
@@ -1365,11 +1410,8 @@ private struct ShaveProcessSection: View {
         .fixedSize(horizontal: true, vertical: false)
         .padding(.horizontal, 7)
         .padding(.vertical, 4)
-        .background(highlight ? ShaveTheme.forest.opacity(scheme == .dark ? 0.27 : 0.14)
-                              : ShaveTheme.cardBackground(scheme), in: Capsule())
-        .overlay {
-            Capsule().strokeBorder(highlight ? ShaveTheme.forest.opacity(0.32) : ShaveTheme.cardBorder(scheme))
-        }
+        .background(highlight ? ShaveTheme.forest.opacity(scheme == .dark ? 0.23 : 0.12)
+                              : Color.clear, in: Capsule())
         .accessibilityElement(children: .combine)
         .help([help ?? title, detail].filter { !$0.isEmpty }.joined(separator: " · "))
     }
@@ -1394,11 +1436,9 @@ private struct ShaveProcessSection: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, 7)
-        .frame(height: 42)
+        .padding(.vertical, 4)
+        .frame(minHeight: 42)
         .background(ShaveTheme.subtleSurface(scheme), in: RoundedRectangle(cornerRadius: 8))
-        .overlay {
-            RoundedRectangle(cornerRadius: 8).strokeBorder(ShaveTheme.cardBorder(scheme))
-        }
         .accessibilityElement(children: .combine)
         .help("\(detail.title) · \(detail.value)")
     }

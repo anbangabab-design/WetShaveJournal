@@ -4,8 +4,6 @@ import AppKit
 // MARK: - AI 业务领域结构化解码模型（R05）
 
 private struct RecognizeGearPayload: Decodable {
-    let scentNotesEvidence: String?
-    let soapBaseEvidence: String?
     let brand: String?
     let handleBrand: String?
     let model: String?
@@ -21,8 +19,6 @@ private struct RecognizeGearPayload: Decodable {
     let brushMaterial: String?
     let badgerTreatment: String?
     let badgerBand: String?
-    let soapBase: String?
-    let scentNotes: String?
     let knotSize: String?
     let knotShape: String?
     let confidence: Double?
@@ -445,6 +441,7 @@ actor WebGearRecognizer {
         user: String,
         config: AIConfig,
         useWebSearch: Bool = false,
+        requireWebSearch: Bool = false,
         useAuditTimeout: Bool = false,
         maxTokens: Int? = nil,
         temperature: Double = 0.15
@@ -454,6 +451,7 @@ actor WebGearRecognizer {
             user: user,
             config: config,
             useWebSearch: useWebSearch,
+            requireWebSearch: requireWebSearch,
             useAuditTimeout: useAuditTimeout,
             maxTokens: maxTokens,
             temperature: temperature
@@ -526,10 +524,6 @@ actor WebGearRecognizer {
           "brushMaterial": one of ["獾毛", "人造丝", "猪鬃", "马毛", "羊毛", "混毛", "其他"] or null,
           "badgerTreatment": one of ["无漂", "漂尖"] or null,
           "badgerBand": one of ["二段", "三段"] or null,
-          "soapBase": product-specific 皂基 string only when missing and directly supported by a source, otherwise null,
-          "soapBaseEvidence": source excerpt containing the suggested value verbatim or null,
-          "scentNotes": product-specific 香调 string only when missing and directly supported by a source, otherwise null,
-          "scentNotesEvidence": source excerpt containing the suggested value verbatim or null,
           "knotSize": string like "26mm" or null,
           "knotShape": one of ["Fan", "Bulb", "Hybrid"] or null,
           "confidence": number between 0.0 and 1.0,
@@ -574,7 +568,7 @@ actor WebGearRecognizer {
         let confidence = max(0.0, min(0.99, parsed.confidence ?? 0.65))
         let webTag: String = {
             switch completion.webSearchEvidence {
-            case .verifiedWithSources: return L10n.t(" · 已联网核验", " · Web-grounded")
+            case .verifiedWithSources: return L10n.t(" · 附检索来源", " · Includes search sources")
             case .toolAcceptedUnverified: return L10n.t(" · 通道已接受联网参数（无引用元数据）", " · Web tool accepted (unverified grounding)")
             case .downgradedToPlain: return L10n.t(" · 已降级为常规推理", " · Downgraded to plain inference")
             case .notRequested: return ""
@@ -601,8 +595,9 @@ actor WebGearRecognizer {
             brushMaterial: category == .brush ? Self.cleanStr(parsed.brushMaterial).flatMap(BrushMaterial.init(rawValue:)) : nil,
             badgerTreatment: category == .brush ? Self.cleanStr(parsed.badgerTreatment).flatMap(BadgerTreatment.init(rawValue:)) : nil,
             badgerBand: category == .brush ? Self.cleanStr(parsed.badgerBand).flatMap(BadgerBand.init(rawValue:)) : nil,
-            soapBase: category == .soap ? Self.sourcedValue(parsed.soapBase, excerpt: parsed.soapBaseEvidence, verified: completion.webSearchEvidence == .verifiedWithSources) : nil,
-            scentNotes: category.supportsSample ? Self.sourcedValue(parsed.scentNotes, excerpt: parsed.scentNotesEvidence, verified: completion.webSearchEvidence == .verifiedWithSources) : nil,
+            // Quick/bulk recognition has no excerpt-review step; leave research fields to the review sheet.
+            soapBase: nil,
+            scentNotes: nil,
             knotSize: category == .brush ? Self.cleanStr(parsed.knotSize) : nil,
             knotShape: category == .brush ? Self.cleanStr(parsed.knotShape).flatMap(BrushKnotShape.init(rawValue:)) : nil,
             confidence: confidence,
@@ -1059,14 +1054,18 @@ actor WebGearRecognizer {
 
         guard !diffs.isEmpty else { return nil }
         let conf = max(0.0, min(0.99, u.confidence ?? 0.78))
-        let reason = cleanStr(u.reason) ?? L10n.t("官网规范与属性补全", "Standardized naming & specs")
+        let needsExcerptReview = orig.soapBase != ov.soapBase || orig.scentNotes != ov.scentNotes
+        let explanation = cleanStr(u.reason) ?? L10n.t("名称与属性补全", "Naming and specifications")
+        let reason = needsExcerptReview
+            ? explanation + L10n.t("（皂基或香调来自 AI 摘录，需对照原文。）", " (Check soap base or scent notes against the original source.)")
+            : explanation
         return GearAuditUpdateProposal(
             item: orig,
             proposed: ov,
             changesSummary: diffs,
             reason: reason,
             confidence: conf,
-            selected: !protectManual && conf >= 0.72,
+            selected: !needsExcerptReview && !protectManual && conf >= 0.72,
             sourceSnapshotFingerprint: snapshotFingerprint
         )
     }

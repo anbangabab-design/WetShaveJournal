@@ -259,7 +259,9 @@ enum GearKnowledgeBase {
     }
 
     static func inferRazorType(from text: String) -> RazorType? {
-        let lower = text.lowercased()
+        let lower = text.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if lower == "ac" { return .seAC }
+        if lower == "de" { return .de }
         if lower.contains("极光") || lower.contains("gillette lab") || lower.contains("gillette blue") || lower.contains("mach3") || lower.contains("fusion") || lower.contains("盒刀") || lower.contains("cartridge") {
             return .cartridge
         }
@@ -606,6 +608,13 @@ enum GearSanitizer {
             }
         } else {
             clean.handleBrand = nil
+        }
+        if let attributes = clean.productAttributes {
+            let allowed = GearProductField.fields(for: category)
+            let normalized = allowed.reduce(into: GearProductAttributes()) { result, field in
+                if let values = attributes[field.rawValue] { result[field.rawValue] = field.normalized(values) }
+            }
+            clean.productAttributes = normalized.isEmpty ? nil : normalized
         }
         let soapBase = clean.soapBase?.trimmingCharacters(in: .whitespacesAndNewlines)
         clean.soapBase = category == .soap && soapBase?.isEmpty == false ? soapBase : nil

@@ -26,6 +26,18 @@ struct GearMutationPlan {
 enum GearMutationService {
     private static let maxHistoryDepth = 30
 
+    /// Make an explicit delete/recreate advance even in the same millisecond or after a clock adjustment.
+    private static func nextGearRevision(for keys: Set<String>, in db: JournalDatabase) -> String {
+        let now = SyncTimestamp.nowISO8601()
+        let nowMS = SyncTimestamp.parseISO8601EpochMillis(now) ?? 0
+        let last = keys.reduce(nowMS - 1) { newest, key in
+            max(newest, SyncTimestamp.parseISO8601EpochMillis(db.overrides[key]?.updatedAt) ?? (nowMS - 1),
+                SyncTimestamp.parseISO8601EpochMillis(db.deletedGearKeys?[key]) ?? (nowMS - 1))
+        }
+        guard last >= nowMS else { return now }
+        return SyncTimestamp.formatISO8601(Date(timeIntervalSince1970: Double(last + 1) / 1_000))
+    }
+
     static func pushHistory(
         into candidate: inout JournalDatabase,
         overrides: [String: GearOverride]? = nil,
@@ -74,9 +86,10 @@ enum GearMutationService {
         var candidate = db
         pushHistory(into: &candidate)
         var normalizedOverride = GearSanitizer.sanitizeOverride(newOverride, category: category)
-        normalizedOverride.updatedAt = SyncTimestamp.nowISO8601()
         let newNormKey = "\(category.rawValue)|\(GearKnowledgeBase.normalizeKey(normalizedOverride.name))"
+        let canonicalDisplayKey = "\(category.rawValue)|\(GearKnowledgeBase.normalizeKey(normalizedOverride.canonicalDisplayName))"
         let targetKeys = rawKeys.isEmpty ? [newNormKey] : rawKeys
+        normalizedOverride.updatedAt = nextGearRevision(for: Set(targetKeys + [newNormKey, canonicalDisplayKey]), in: db)
         if category == .soap, normalizedOverride.soapBase == nil, targetKeys.contains(where: {
             db.overrides[$0]?.soapBase != nil || db.overrides[$0]?.soapBaseCleared == true
         }) { normalizedOverride.soapBaseCleared = true }
@@ -97,7 +110,6 @@ enum GearMutationService {
         } else if rawKeys.isEmpty && !candidate.pending.contains(newNormKey) {
             candidate.pending.append(newNormKey)
         }
-        let canonicalDisplayKey = "\(category.rawValue)|\(GearKnowledgeBase.normalizeKey(normalizedOverride.canonicalDisplayName))"
         if canonicalDisplayKey != newNormKey {
             let existingAtCanonical = candidate.overrides[canonicalDisplayKey]
             let sameIdentityOrEmpty: Bool = {
@@ -187,16 +199,20 @@ enum GearMutationService {
             targetOverride.scentNotes = source.scentNotes
             targetOverride.scentNotesCleared = source.scentNotesCleared
         }
-        targetOverride.updatedAt = SyncTimestamp.nowISO8601()
+        targetOverride.inheritProductAttributes(from: source.productAttributes)
+        let sourceNormKey = "\(source.category.rawValue)|\(GearKnowledgeBase.normalizeKey(source.name))"
+        targetOverride.updatedAt = nextGearRevision(
+            for: Set(target.rawKeys + source.rawKeys + [sourceNormKey]), in: candidate
+        )
         if targetOverride.soapBase != target.soapBase || targetOverride.soapBaseCleared != target.soapBaseCleared
-            || targetOverride.scentNotes != target.scentNotes || targetOverride.scentNotesCleared != target.scentNotesCleared {
+            || targetOverride.scentNotes != target.scentNotes || targetOverride.scentNotesCleared != target.scentNotesCleared
+            || targetOverride.productAttributes != target.productAttributes {
             for key in target.rawKeys { candidate.overrides[key] = targetOverride }
         }
         for key in source.rawKeys {
             candidate.overrides[key] = targetOverride
             candidate.pending.removeAll { $0 == key }
         }
-        let sourceNormKey = "\(source.category.rawValue)|\(GearKnowledgeBase.normalizeKey(source.name))"
         candidate.overrides[sourceNormKey] = targetOverride
         candidate.pending.removeAll { $0 == sourceNormKey }
     }
@@ -224,7 +240,7 @@ enum GearMutationService {
         if inferred.name.lowercased() == item.name.lowercased() {
             inferred.name = "\(splitName) (Split)"
         }
-        inferred.updatedAt = SyncTimestamp.nowISO8601()
+        inferred.updatedAt = nextGearRevision(for: [rawKey], in: db)
         candidate.overrides[rawKey] = inferred
         if !candidate.pending.contains(rawKey) {
             candidate.pending.append(rawKey)
@@ -242,16 +258,18 @@ enum GearMutationService {
         category: GearCategory,
         name: String,
         brand: String? = nil,
+        bladeType: BladeType? = nil,
         in db: JournalDatabase
     ) -> (plan: GearMutationPlan, created: GearOverride) {
         var ov = GearKnowledgeBase.inferDefaultOverride(rawName: name, category: category)
+        if category == .blade, let bladeType { ov.bladeType = bladeType }
         if let b = brand?.trimmingCharacters(in: .whitespacesAndNewlines), !b.isEmpty {
             ov.brand = b
         }
-        ov.updatedAt = SyncTimestamp.nowISO8601()
         var candidate = db
         pushHistory(into: &candidate)
         let key = "\(category.rawValue)|\(GearKnowledgeBase.normalizeKey(ov.name))"
+        ov.updatedAt = nextGearRevision(for: [key], in: db)
         candidate.overrides[key] = ov
         if ov.brand == "品牌未注明", !candidate.pending.contains(key) {
             candidate.pending.append(key)
@@ -291,9 +309,13 @@ enum GearMutationService {
         let keys = GearCatalogService.removalKeys(for: item)
         let referencedCount = GearCatalogService.referencedEntryCount(for: item, in: db)
 
+        let revision = nextGearRevision(for: keys, in: db)
+        var tombstones = candidate.deletedGearKeys ?? [:]
         for key in keys {
             candidate.overrides.removeValue(forKey: key)
+            tombstones[key] = revision
         }
+        candidate.deletedGearKeys = tombstones
         candidate.pending.removeAll { keys.contains($0) }
 
         var affectedEntryCount = 0
@@ -366,6 +388,9 @@ enum GearMutationService {
             pending: priorPending,
             entrySnapshots: capturedEntrySnapshots.isEmpty ? nil : capturedEntrySnapshots
         )
+        candidate.history[candidate.history.count - 1].deletedGearRevisions = Dictionary(
+            uniqueKeysWithValues: keys.map { ($0, revision) }
+        )
 
         changePhotos(in: &candidate) { photos in
             photos.rebind(category: item.category, oldKeys: item.rawKeys, keys: item.rawKeys, state: .removed)
@@ -405,15 +430,29 @@ enum GearMutationService {
 
         let nowISO = SyncTimestamp.nowISO8601()
         if let changes = snapshot.photoChanges { candidate.photoAttachments?.undo(changes) }
-        var stampedOverrides = snapshot.overrides
-        for key in stampedOverrides.keys {
-            if stampedOverrides[key]?.fingerprint != candidate.overrides[key]?.fingerprint || candidate.overrides[key] == nil {
-                stampedOverrides[key]?.updatedAt = nowISO
+        if let deleted = snapshot.deletedGearRevisions {
+            // Keep unrelated rules introduced or edited on another device while this delete synced.
+            for (key, revision) in deleted
+            where candidate.deletedGearKeys?[key] == revision && candidate.overrides[key] == nil {
+                if var restored = snapshot.overrides[key] {
+                    restored.updatedAt = nextGearRevision(for: [key], in: candidate)
+                    candidate.overrides[key] = restored
+                }
+                if snapshot.pending?.contains(key) == true && !candidate.pending.contains(key) {
+                    candidate.pending.append(key)
+                }
             }
-        }
-        candidate.overrides = stampedOverrides
-        if let savedPending = snapshot.pending {
-            candidate.pending = savedPending
+        } else {
+            var stampedOverrides = snapshot.overrides
+            for key in stampedOverrides.keys {
+                if stampedOverrides[key]?.fingerprint != candidate.overrides[key]?.fingerprint || candidate.overrides[key] == nil {
+                    stampedOverrides[key]?.updatedAt = nextGearRevision(for: [key], in: candidate)
+                }
+            }
+            candidate.overrides = stampedOverrides
+            if let savedPending = snapshot.pending {
+                candidate.pending = savedPending
+            }
         }
 
         var restoredEntries = 0
@@ -508,6 +547,7 @@ enum GearMutationService {
             }
 
             var ov = GearSanitizer.sanitizeOverride(u.proposed, category: u.item.category)
+            ov.productAttributes = liveItem.productAttributes
             if liveItem.soapBase != nil || liveItem.soapBaseCleared == true {
                 ov.soapBase = liveItem.soapBase
                 ov.soapBaseCleared = liveItem.soapBaseCleared
