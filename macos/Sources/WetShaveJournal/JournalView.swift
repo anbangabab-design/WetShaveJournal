@@ -1135,18 +1135,10 @@ private struct GearMiniTile: View {
         catalogItem: GearItem?,
         usageHistory: [GearUse]
     ) -> some View {
-        if let use = singleBladeUse {
-            TagPill(
-                text: L10n.t("单片第 \(use) 次", "This blade: \(L10n.gearUseOrdinal(use))"),
-                color: ShaveTheme.accent
-            )
-            .fixedSize()
-            .allowsHitTesting(false)
-        }
-        if let ordinal {
-            let pillText = category == .blade
-                ? L10n.t("型号累计第 \(ordinal) 次", "Model: \(L10n.gearUseOrdinal(ordinal))")
-                : L10n.gearUseOrdinal(ordinal)
+        // Blade cards show the stored uses of this individual blade only.
+        // The pill can still open the existing model usage history.
+        if let displayCount = category == .blade ? singleBladeUse : ordinal {
+            let pillText = L10n.gearUseOrdinal(displayCount)
 
             if let item = catalogItem, !usageHistory.isEmpty {
                 Button {
@@ -1213,7 +1205,7 @@ private struct GearMiniTile: View {
         // 热区彻底隔离：卡片点击按钮置于 .background 兄弟层，前景静态内容禁用 hit-testing 透传点击，
         // 仅次数胶囊 Button 在前景独立响应，彻底消除嵌套手势误触。
         VStack(alignment: .leading, spacing: 9) {
-            if singleBladeUse != nil && isNarrowTile {
+            if category == .blade && singleBladeUse != nil && isNarrowTile {
                 VStack(alignment: .leading, spacing: 5) {
                     categoryLabel
                     FlowLayout(spacing: 5, lineSpacing: 5) {
@@ -1316,21 +1308,22 @@ private struct GearMiniTile: View {
     }
 }
 
-private struct ShaveProcessSection: View {
+struct ShaveProcessSection: View {
     @Environment(\.colorScheme) private var scheme
 
     let entry: JournalEntry
     let process: ParsedProcess
 
-    private struct Preparation: Identifiable {
+    struct Preparation: Identifiable {
         let title: String
         let value: String
         let icon: String
         var id: String { title }
     }
 
-    private var preparation: [Preparation] {
-        let towel = entry.fieldValue(for: "是否热敷")
+    var preparation: [Preparation] {
+        // 详情只显示明确填写的热敷，不从旧版备注推断。
+        let showsHotTowel = entry.fieldValue(for: "是否热敷") == "是"
         let method = entry.pureLatheringMethod
         let lather = L10n.latheringDisplay(method)
         let bowl = method == LatheringMethod.bowl.rawValue ? entry.bowl : ""
@@ -1340,7 +1333,7 @@ private struct ShaveProcessSection: View {
                         icon: method == LatheringMethod.bowl.rawValue ? GearCategory.bowl.icon : "bubbles.and.sparkles"),
             Preparation(title: L10n.t("浴后", "Post-Shower"), value: localizedFlag(entry.afterShower), icon: "shower"),
             Preparation(title: L10n.t("明矾", "Alum"), value: localizedFlag(entry.alum), icon: "diamond"),
-            Preparation(title: L10n.t("热敷", "Hot Towel"), value: localizedFlag(towel.isEmpty && entry.hotTowel ? "是" : towel),
+            Preparation(title: L10n.t("热敷", "Hot Towel"), value: showsHotTowel ? L10n.t("是", "Yes") : "",
                         icon: "thermometer.medium")
         ].filter { !$0.value.isEmpty }
     }

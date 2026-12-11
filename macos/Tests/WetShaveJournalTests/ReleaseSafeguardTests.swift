@@ -8,6 +8,8 @@ final class ReleaseSafeguardTests: XCTestCase {
     func testReleaseNumbersDoNotBypassUpdaterOrdering() {
         XCTAssertTrue(UpdateReleaseParser.isNewerVersion("1.5.1.2", than: "1.5.1"))
         XCTAssertFalse(UpdateReleaseParser.isNewerVersion("1.5.1.2", than: "1.5.2"))
+        XCTAssertTrue(UpdateReleaseParser.isNewerVersion("1.5.1.3", than: "1.5.1.2"))
+        XCTAssertFalse(UpdateReleaseParser.isNewerVersion("1.5.1.3", than: "1.5.2"))
     }
 
     func testLogoFetcherCapsDeclaredAndActuallyReceivedBytes() async throws {
