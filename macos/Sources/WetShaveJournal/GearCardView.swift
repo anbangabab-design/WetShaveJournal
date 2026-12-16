@@ -1,10 +1,5 @@
 import SwiftUI
 
-/// 紧凑 1:1 正方形器材卡片（v1.4.2）：
-/// - 严格锁定 1:1 宽高比（边长约 165–185pt），内容永不撑破正方形比例
-/// - 顶部：左原形品牌 Logo（38pt 高，宽标自适应）+ 右使用次数角标与状态小圆点
-/// - 中部：品牌小字（混搭刷展示「毛结 × 手柄」）+ 醒目型号主标题（最多 2 行截断，悬浮显示完整信息）
-/// - 底部：精简核心属性胶囊单行自动收敛（自动隐藏放不下的尾标，绝不溢出）
 struct GearCardView: View {
     @EnvironmentObject private var store: JournalStore
     @Environment(\.colorScheme) private var scheme
@@ -13,6 +8,9 @@ struct GearCardView: View {
     let item: GearItem
     let onEdit: () -> Void
     let onOpenJournalEntry: (String) -> Void
+
+    private var sizing = GearCardSizing()
+    private var compact: Bool { sizing.width < 164 }
 
     private struct CompactPill: Identifiable {
         let id: String
@@ -56,6 +54,23 @@ struct GearCardView: View {
         }
         if item.category == .afterShave, item.linkedSoapKey != nil {
             result.append(CompactPill(id: "matching-soap", text: L10n.t("同款套装", "Matching Set"), tint: nil))
+        }
+        if item.category.supportsSample {
+            if let family = item.productValues(.scentFamilies).first {
+                result.append(CompactPill(id: "family", text: GearProductField.scentFamilies.display(family), tint: nil))
+            } else if item.productAttributes?["scentFamilies"] == nil,
+                      let notes = item.scentNotes, let guess = ScentEstimate.family(notes: notes) {
+                let label = GearProductField.scentFamilies.display(guess)
+                result.append(CompactPill(id: "estimate", text: label + L10n.t("·推测", " (est.)"), tint: ShaveTheme.amber))
+            }
+            if let base = item.soapBase {
+                result.append(CompactPill(id: "base", text: SoapBaseDisplay.shortName(base), tint: nil))
+            }
+            let field: GearProductField = item.category == .soap ? .soapFormula : .alcohol
+            if let value = item.productValues(field).first {
+                result.append(CompactPill(id: field.rawValue, text: field.display(value), tint: nil))
+            }
+            return result
         }
         let specs = GearSpecFormatter.specTags(for: item)
         for (idx, tag) in specs.prefix(4).enumerated() {
@@ -163,7 +178,7 @@ struct GearCardView: View {
             .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
             .overlay(alignment: .topTrailing) {
                 Group {
-                    if item.count > 0 {
+                    if !compact && item.count > 0 {
                         Button {
                             showsUsageHistory.toggle()
                         } label: {
@@ -175,11 +190,8 @@ struct GearCardView: View {
                         .popover(isPresented: $showsUsageHistory, arrowEdge: .top) {
                             usageHistoryPopover
                         }
-                    } else {
-                        Group {
-                            useCountBadge
-                        }
-                        .allowsHitTesting(false)
+                    } else if !compact {
+                        useCountBadge.allowsHitTesting(false)
                     }
                 }
                 .padding([.top, .trailing], 12)
@@ -194,7 +206,7 @@ struct GearCardView: View {
             HStack(alignment: .top, spacing: 6) {
                 BrandAvatarView(
                     brand: item.brand,
-                    size: 38,
+                    size: compact ? 30 : 38,
                     maxWidth: 68,
                     category: item.category,
                     alignment: .leading
@@ -215,54 +227,53 @@ struct GearCardView: View {
                         .frame(width: 7, height: 7)
                         .help(item.status.displayName)
 
-                    useCountBadge
-                        .hidden()
-                        .accessibilityHidden(true)
+                    if !compact { useCountBadge.hidden().accessibilityHidden(true) }
                 }
             }
 
-            Spacer(minLength: 8)
+            Spacer(minLength: 4)
 
             // 中部：品牌小字 + 醒目型号主标题（最多 2 行截断）
             VStack(alignment: .leading, spacing: 3) {
-                Text(brandSubtitle)
-                    .font(.system(size: 12.5, weight: .medium))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-
-                Text(item.model)
-                    .font(.system(size: 15.5, weight: .bold))
+                if !compact {
+                    Text(brandSubtitle)
+                        .font(.system(size: 12.5, weight: .medium))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
+                        .help(brandSubtitle)
+                }
+                Text(store.catalogSnapshot.modelLabel(for: item))
+                    .font(.system(size: compact ? 13 : 15.5, weight: .bold))
                     .foregroundStyle(.primary)
-                    .lineLimit(2)
+                    .lineLimit(2, reservesSpace: true)
                     .truncationMode(.tail)
                     .multilineTextAlignment(.leading)
                     .fixedSize(horizontal: false, vertical: true)
             }
 
-            Spacer(minLength: 6)
+            Spacer(minLength: 4)
 
-            // 底部：精简核心属性胶囊（单行自动收敛不溢出）；无属性时展示克制的最近使用日期
-            if !pills.isEmpty {
-                SingleLineFittingTagRow(spacing: 4) {
-                    ForEach(pills) { pill in
-                        CompactSpecCapsule(text: pill.text, tint: pill.tint)
+            if !compact {
+                if !pills.isEmpty {
+                    SingleLineFittingTagRow(spacing: 4) {
+                        ForEach(pills) { pill in
+                            CompactSpecCapsule(text: pill.text, tint: pill.tint)
+                        }
                     }
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
-            } else {
-                Text(
-                    item.lastUsedDate.isEmpty
-                        ? L10n.t("尚未使用", "Unused")
-                        : L10n.t("最近 \(item.lastUsedDate)", "Last \(item.lastUsedDate)")
-                )
-                .font(.system(size: 12))
-                .foregroundStyle(.tertiary)
-                .lineLimit(1)
+                Text(item.lastUsedDate.isEmpty
+                     ? L10n.t("尚未使用", "Unused")
+                     : L10n.t("最近 \(item.lastUsedDate)", "Last \(item.lastUsedDate)"))
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .padding(.top, 3)
             }
         }
         .opacity(contentOpacity)
-        .padding(12)
+        .padding(compact ? 9 : 10)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .contentShape(Rectangle())
     }

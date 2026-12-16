@@ -199,6 +199,7 @@ enum GearMutationService {
             targetOverride.scentNotes = source.scentNotes
             targetOverride.scentNotesCleared = source.scentNotesCleared
         }
+        if targetOverride.ratings == nil { targetOverride.ratings = source.ratings }
         targetOverride.inheritProductAttributes(from: source.productAttributes)
         let sourceNormKey = "\(source.category.rawValue)|\(GearKnowledgeBase.normalizeKey(source.name))"
         targetOverride.updatedAt = nextGearRevision(
@@ -206,6 +207,7 @@ enum GearMutationService {
         )
         if targetOverride.soapBase != target.soapBase || targetOverride.soapBaseCleared != target.soapBaseCleared
             || targetOverride.scentNotes != target.scentNotes || targetOverride.scentNotesCleared != target.scentNotesCleared
+            || targetOverride.ratings != target.ratings
             || targetOverride.productAttributes != target.productAttributes {
             for key in target.rawKeys { candidate.overrides[key] = targetOverride }
         }
@@ -547,6 +549,7 @@ enum GearMutationService {
             }
 
             var ov = GearSanitizer.sanitizeOverride(u.proposed, category: u.item.category)
+            ov.ratings = liveItem.ratings
             ov.productAttributes = liveItem.productAttributes
             if liveItem.soapBase != nil || liveItem.soapBaseCleared == true {
                 ov.soapBase = liveItem.soapBase

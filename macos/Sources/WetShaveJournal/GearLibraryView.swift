@@ -21,7 +21,8 @@ struct GearLibraryView: View {
     let onOpenJournalEntry: (String) -> Void
 
     @State private var selectedCategory: GearCategory = .razor
-    @State private var viewMode: GearViewMode = .single
+    @AppStorage("WetShaveJournal.gearView") private var viewMode: GearViewMode = .byBrand
+    private var sizing = GearCardSizing()
     @State private var sortMode: GearSortMode = .usageCount
     @State private var prioritizeActive: Bool = true
     @State private var searchText: String = ""
@@ -267,12 +268,16 @@ struct GearLibraryView: View {
                     .frame(width: 136)
 
                     if category.supportsSample {
-                        Button {
+                        MetadataBatchButton(batch: store.metadataBatch) {
+                            let soaps = category == .afterShave ? store.gearItems(for: .soap) : []
+                            let targets = rawItems.compactMap {
+                                GearMetadataTarget(item: $0, in: store.database,
+                                                   requesting: Set(GearMetadataField.allCases), soaps: soaps)
+                            }
+                            store.metadataBatch.start(targets, store: store)
+                        } showReport: {
                             showMetadataReview = true
-                        } label: {
-                            Label(L10n.t("补全缺失属性", "Fill Missing Attributes"), systemImage: "text.badge.plus")
                         }
-                        .buttonStyle(.bordered)
                         .disabled(store.isReadOnlyProtected)
                     }
 
@@ -473,6 +478,7 @@ struct GearLibraryView: View {
 
                     Spacer(minLength: 4)
 
+                    GearCardScaleControl()
                     sortMenu
 
                     if !store.database.pending.isEmpty {
@@ -515,7 +521,7 @@ struct GearLibraryView: View {
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if viewMode == .single {
-                let gridColumns = [GridItem(.adaptive(minimum: 164, maximum: 188), spacing: 12)]
+                let gridColumns = sizing.columns
                 ScrollView {
                     if let typeSections = singleViewTypeSections {
                         LazyVStack(alignment: .leading, spacing: 20) {
@@ -583,11 +589,10 @@ struct GearLibraryView: View {
                 .environmentObject(store)
         }
         .sheet(isPresented: $showMetadataReview) {
-            let soaps = selectedCategory == .afterShave ? store.gearItems(for: .soap) : []
-            GearMetadataReviewSheet(targets: rawItems.compactMap {
-                GearMetadataTarget(item: $0, in: store.database, requesting: Set(GearMetadataField.allCases), soaps: soaps)
-            })
-            .environmentObject(store)
+            if let report = store.metadataBatch.report {
+                GearMetadataReviewSheet(targets: [], batchReport: report, onApplied: store.metadataBatch.clear)
+                    .environmentObject(store)
+            }
         }
         .gearDeleteConfirmation(targetItem: $itemToDelete)
     }
@@ -722,6 +727,7 @@ private struct FilterChipLabel: View {
 }
 
 private struct BrandSectionView: View {
+    private var sizing = GearCardSizing()
     @EnvironmentObject private var store: JournalStore
     @Environment(\.colorScheme) private var scheme
     let group: BrandGroup
@@ -818,7 +824,7 @@ private struct BrandSectionView: View {
 
             if isExpanded {
                 LazyVGrid(
-                    columns: [GridItem(.adaptive(minimum: 160, maximum: 186), spacing: 12)],
+                    columns: sizing.columns,
                     spacing: 12
                 ) {
                     ForEach(group.items) { item in

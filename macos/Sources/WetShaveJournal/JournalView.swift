@@ -483,7 +483,7 @@ struct JournalView: View {
                 entryToDelete = nil
             }
         } message: {
-            Text(L10n.t("删除后仅从本地日记移除，不影响 Apple 备忘录原件。", "This removes the entry locally without affecting Apple Notes."))
+            Text(L10n.t("删除日记及照片关联。若启用云同步，其他设备也会同步删除。Apple 备忘录原件保留。", "Deletes the entry and its photo links, including on synced devices. The original Apple Note is kept."))
         }
     }
 
@@ -1238,7 +1238,7 @@ private struct GearMiniTile: View {
                             }
                         }
                     }
-                    Text(ov.displayModel)
+                    Text(catalogItem.map { store.catalogSnapshot.modelLabel(for: $0) } ?? ov.displayModel)
                         .font(.system(size: 16, weight: .semibold))
                         .foregroundStyle(.primary)
                         .lineLimit(3)

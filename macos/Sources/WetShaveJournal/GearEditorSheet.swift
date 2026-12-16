@@ -47,6 +47,7 @@ struct GearEditorSheet: View {
     @State private var knotSize: String = ""
     @State private var knotShape: BrushKnotShape? = nil
 
+    @State private var ratings = GearRatings()
     @State private var notes: String = ""
     @State private var isRecognizing: Bool = false
     @State private var recognitionFeedback: WebRecognitionResult? = nil
@@ -411,6 +412,8 @@ struct GearEditorSheet: View {
                         }
                     }
 
+                    GearRatingsEditor(ratings: $ratings, category: category)
+
                     SectionCard {
                         VStack(alignment: .leading, spacing: 8) {
                             Text(L10n.t("详细参数 / 备注", "Detailed Specs & Notes"))
@@ -584,6 +587,9 @@ struct GearEditorSheet: View {
         }
         .frame(width: 680, height: 760)
         .onAppear { populate() }
+        .onChange(of: store.revision) {
+            if category.supportsSample { refreshMetadata() }
+        }
         .sheet(isPresented: $showAILogoFinder) {
             AILogoFinderSheet(
                 initialBrand: brand.trimmingCharacters(in: .whitespacesAndNewlines),
@@ -593,15 +599,7 @@ struct GearEditorSheet: View {
         }
         .sheet(isPresented: $showMetadataReview) {
             GearMetadataReviewSheet(targets: metadataTarget.map { [$0] } ?? []) {
-                guard let live = liveMetadataItem else { return }
-                if !editedSoapBase { soapBase = live.soapBase ?? "" }
-                if !editedScentNotes { scentNotes = live.scentNotes ?? "" }
-                for field in GearProductField.fields(for: live.category) where !editedProductFields.contains(field) {
-                    productAttributes[field.rawValue] = live.productAttributes?[field.rawValue]
-                }
-                if !editedProductFields.contains(.ingredients) {
-                    ingredientText = live.productValues(.ingredients).joined(separator: "、")
-                }
+                refreshMetadata()
             }
             .environmentObject(store)
         }
@@ -648,6 +646,19 @@ struct GearEditorSheet: View {
             }
         } message: {
             Text(L10n.t("该条原始写法将被拆出为独立新器材并标为待确认。", "This raw entry will become a separate pending item."))
+        }
+    }
+
+    // A background fill may finish while this editor is open. Preserve the user's unsaved fields.
+    private func refreshMetadata() {
+        guard let live = liveMetadataItem else { return }
+        if !editedSoapBase { soapBase = live.soapBase ?? "" }
+        if !editedScentNotes { scentNotes = live.scentNotes ?? "" }
+        for field in GearProductField.fields(for: live.category) where !editedProductFields.contains(field) {
+            productAttributes[field.rawValue] = live.productAttributes?[field.rawValue]
+        }
+        if !editedProductFields.contains(.ingredients) {
+            ingredientText = live.productValues(.ingredients).joined(separator: "、")
         }
     }
 
@@ -866,6 +877,7 @@ struct GearEditorSheet: View {
         badgerBand = item.badgerBand
         knotSize = item.knotSize ?? ""
         knotShape = item.knotShape
+        ratings = item.ratings ?? GearRatings()
         notes = item.notes ?? ""
     }
 
@@ -920,6 +932,7 @@ struct GearEditorSheet: View {
     }
 
     private func saveGear() {
+        if category.supportsSample { refreshMetadata() }
         let rawBrand = brand.trimmingCharacters(in: .whitespacesAndNewlines)
         let cleanBrand = rawBrand.isEmpty ? "品牌未注明" : (GearSanitizer.sanitizeBrand(rawBrand) ?? rawBrand)
         let cleanModel = model.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -954,6 +967,7 @@ struct GearEditorSheet: View {
             soapBaseCleared: editedSoapBase || item?.soapBaseCleared == true ? true : nil,
             scentNotes: scentNotes,
             scentNotesCleared: editedScentNotes || item?.scentNotesCleared == true ? true : nil,
+            ratings: ratings.isEmpty && item?.ratings == nil ? nil : ratings,
             productAttributes: attributes.isEmpty ? nil : attributes,
             knotSize: category == .brush && !knotSize.trimmingCharacters(in: .whitespaces).isEmpty ? knotSize.trimmingCharacters(in: .whitespaces) : nil,
             knotShape: category == .brush ? knotShape : nil,

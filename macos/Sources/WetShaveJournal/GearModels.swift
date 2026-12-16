@@ -359,6 +359,7 @@ struct GearOverride: Codable, Hashable {
     var soapBaseCleared: Bool?
     var scentNotes: String?
     var scentNotesCleared: Bool?
+    var ratings: GearRatings?
     var productAttributes: GearProductAttributes?
     var knotSize: String?
     var knotShape: BrushKnotShape?
@@ -391,6 +392,7 @@ struct GearOverride: Codable, Hashable {
         soapBaseCleared: Bool? = nil,
         scentNotes: String? = nil,
         scentNotesCleared: Bool? = nil,
+        ratings: GearRatings? = nil,
         productAttributes: GearProductAttributes? = nil,
         knotSize: String? = nil,
         knotShape: BrushKnotShape? = nil,
@@ -419,6 +421,7 @@ struct GearOverride: Codable, Hashable {
         self.soapBaseCleared = soapBaseCleared
         self.scentNotes = scentNotes
         self.scentNotesCleared = scentNotesCleared
+        self.ratings = ratings
         self.productAttributes = productAttributes
         self.knotSize = knotSize
         self.knotShape = knotShape
@@ -455,6 +458,7 @@ struct GearOverride: Codable, Hashable {
             soapBaseCleared: item.soapBaseCleared,
             scentNotes: item.scentNotes,
             scentNotesCleared: item.scentNotesCleared,
+            ratings: item.ratings,
             productAttributes: item.productAttributes,
             knotSize: item.knotSize,
             knotShape: item.knotShape,
@@ -470,7 +474,7 @@ struct GearOverride: Codable, Hashable {
         case brand, name, model, razorType, isAdjustable, isSlant, material, plateType, gapOrSpec
         case bladeType, handleBrand, knotBrand, brushMaterial, badgerTreatment, badgerBand, knotSize, knotShape
         case soapBase
-        case scentNotes, productAttributes
+        case scentNotes, ratings, productAttributes
         case isSample, status, notes, recognizedSource, isManuallyConfirmed, updatedAt
     }
 
@@ -528,6 +532,7 @@ struct GearOverride: Codable, Hashable {
         soapBaseCleared = c.contains(.soapBase) && soapBase == nil ? true : nil
         scentNotes = try c.decodeIfPresent(String.self, forKey: .scentNotes)
         scentNotesCleared = c.contains(.scentNotes) && scentNotes == nil ? true : nil
+        ratings = try c.decodeIfPresent(GearRatings.self, forKey: .ratings)
         productAttributes = try c.decodeIfPresent(GearProductAttributes.self, forKey: .productAttributes)
         knotSize = try c.decodeIfPresent(String.self, forKey: .knotSize)
         knotShape = try c.decodeIfPresent(BrushKnotShape.self, forKey: .knotShape)
@@ -565,6 +570,7 @@ struct GearOverride: Codable, Hashable {
         } else {
             try c.encodeIfPresent(scentNotes, forKey: .scentNotes)
         }
+        try c.encodeIfPresent(ratings, forKey: .ratings)
         try c.encodeIfPresent(productAttributes, forKey: .productAttributes)
         try c.encodeIfPresent(knotSize, forKey: .knotSize)
         try c.encodeIfPresent(knotShape, forKey: .knotShape)
@@ -644,7 +650,8 @@ struct GearOverride: Codable, Hashable {
         ]
         let attributes = (productAttributes ?? [:]).sorted { $0.key < $1.key }
             .map { [$0.key] + $0.value }
-        return StableHash.fnv1a64Hex((parts + attributes.flatMap { $0 }).joined(separator: "\u{1F}"))
+        let ratingFields = ratings.map { [$0.signature] } ?? []
+        return StableHash.fnv1a64Hex((parts + ratingFields + attributes.flatMap { $0 }).joined(separator: "\u{1F}"))
     }
 }
 
@@ -742,6 +749,7 @@ struct GearItem: Identifiable, Hashable, Codable {
     var soapBaseCleared: Bool?
     var scentNotes: String?
     var scentNotesCleared: Bool?
+    var ratings: GearRatings?
     var productAttributes: GearProductAttributes?
     var knotSize: String?
     var knotShape: BrushKnotShape?
@@ -785,7 +793,8 @@ struct GearItem: Identifiable, Hashable, Codable {
         ]
         let attributes = (productAttributes ?? [:]).sorted { $0.key < $1.key }
             .map { [$0.key] + $0.value }
-        return StableHash.fnv1a64Hex((parts + attributes.flatMap { $0 }).joined(separator: "\u{1F}"))
+        let ratingFields = ratings.map { [$0.signature] } ?? []
+        return StableHash.fnv1a64Hex((parts + ratingFields + attributes.flatMap { $0 }).joined(separator: "\u{1F}"))
     }
 }
 

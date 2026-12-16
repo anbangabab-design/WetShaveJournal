@@ -2,14 +2,14 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
-VERSION="1.5.1.3"
+VERSION="1.5.2"
 if [[ "$VERSION" =~ ^([0-9]+\.[0-9]+\.[0-9]+)(\.[0-9]+)?$ ]]; then
   BUNDLE_SHORT_VERSION="${BASH_REMATCH[1]}"
 else
   printf 'Invalid app release version: %s\n' "$VERSION" >&2
   exit 64
 fi
-BUILD_NUM="38"
+BUILD_NUM="39"
 APP_NAME="WetShaveJournal"
 ARCH_TAG="arm64"
 SYS_APP="/Applications/${APP_NAME}.app"
@@ -108,7 +108,7 @@ fi
 TMP_BIN="$WORK_ROOT/WetShaveJournal"
 TMP_UPDATER_BIN="$WORK_ROOT/WetShaveJournalUpdater"
 TMP_CACHE="$WORK_ROOT/swift-module-cache"
-SDK_PATH="${WSJ_SDK_PATH:-$(xcrun --show-sdk-path)}"
+SDK_PATH="${WSJ_SDK_PATH:-$(xcrun --sdk macosx --show-sdk-path)}"
 
 # 可选正式发布签名/公证环境变量（本地默认走 ad-hoc 签名，绝不伪造 Developer ID 状态）：
 #   WSJ_APP_SIGN_IDENTITY="Developer ID Application: ..."
@@ -126,7 +126,7 @@ mkdir -p "$TMP_CACHE"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Helpers" "$APP/Contents/Resources"
 
 echo "[1/5] Compiling WetShaveJournal v${VERSION} (Build ${BUILD_NUM}) & Updater Helper..."
-swiftc -O -swift-version 5 -parse-as-library -target arm64-apple-macosx26.0 \
+xcrun --sdk macosx swiftc -O -swift-version 5 -parse-as-library -target arm64-apple-macosx26.0 \
   -sdk "$SDK_PATH" \
   -module-cache-path "$TMP_CACHE" \
   ${SWIFT_PLUGIN_FLAGS[@]+"${SWIFT_PLUGIN_FLAGS[@]}"} \
@@ -134,7 +134,7 @@ swiftc -O -swift-version 5 -parse-as-library -target arm64-apple-macosx26.0 \
   "$SCRIPT_DIR/Sources/WetShaveJournal/"*.swift \
   -o "$TMP_BIN"
 
-swiftc -O -swift-version 5 -target arm64-apple-macosx26.0 \
+xcrun --sdk macosx swiftc -O -swift-version 5 -target arm64-apple-macosx26.0 \
   -sdk "$SDK_PATH" \
   -module-cache-path "$TMP_CACHE" \
   ${SWIFT_PLUGIN_FLAGS[@]+"${SWIFT_PLUGIN_FLAGS[@]}"} \

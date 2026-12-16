@@ -1116,10 +1116,6 @@ final class BrandLogoCache: ObservableObject {
     }
 
     /// 高命中白名单官网抓图链路：
-    /// 1) 直读 /apple-touch-icon.png
-    /// 2) 解析首页 HTML（apple-touch-icon → 高清 icon → og:image，不盲抓正文/媒体徽章 <img>）
-    /// 3) 直读 /favicon.ico
-    /// 4) 稳定回退 Google Favicon 代理（sz=128，仅过滤 16×16 默认灰地球占位图，不误杀黑白单色标）
     private nonisolated static func fetchWhitelistedDomainIcon(domain: String, session: URLSession) async -> Data? {
         let raw = domain.trimmingCharacters(in: .whitespacesAndNewlines)
         let normalizedURLStr = (raw.hasPrefix("http://") || raw.hasPrefix("https://")) ? raw : "https://\(raw)"
@@ -1134,13 +1130,13 @@ final class BrandLogoCache: ObservableObject {
         let wwwHost = host.hasPrefix("www.") ? host : "www.\(host)"
 
         // 1) 优先直读根目录 /apple-touch-icon.png（最快、最清晰且不会抓到媒体背书图）
-        for h in Array(Set([host, wwwHost])) {
-            if let data = await downloadValidImage(urlStr: "\(scheme)://\(h)/apple-touch-icon.png", session: session, checkHostBlacklist: true, minDimension: 24) {
+        for h in host == wwwHost ? [host] : [host, wwwHost] {
+            if let data = await downloadValidImage(urlStr: "\(scheme)://\(h)/apple-touch-icon.png", session: session, checkHostBlacklist: true, minDimension: 64) {
                 return data
             }
         }
 
-        // 2) 解析官网首页 HTML 的页头 Logo / JSON-LD / apple-touch-icon / icon / og:image
+        // 2) 解析官网首页 HTML 的页头 Logo / JSON-LD / apple-touch-icon / icon
         let homeCandidates = host == wwwHost
             ? ["\(scheme)://\(host)\(pathSuffix)"]
             : ["\(scheme)://\(host)\(pathSuffix)", "\(scheme)://\(wwwHost)\(pathSuffix)"]
@@ -1156,25 +1152,19 @@ final class BrandLogoCache: ObservableObject {
             let sample = String(data: htmlData.prefix(320_000), encoding: .utf8)
                 ?? String(data: htmlData.prefix(320_000), encoding: .isoLatin1)
                 ?? ""
-            let candidates = AILogoFinderService.extractSmartHTMLCandidates(html: sample, baseURL: resp.url ?? homeURL)
+            let candidates = AILogoFinderService.extractSmartHTMLCandidates(html: sample, baseURL: resp.url ?? homeURL, includeSocialPreview: false)
             for candidate in candidates {
-                if let data = await downloadValidImage(urlStr: candidate.url, session: session, checkHostBlacklist: true, minDimension: 20) {
+                if let data = await downloadValidImage(urlStr: candidate.url, session: session, checkHostBlacklist: true, minDimension: 64) {
                     return data
                 }
             }
         }
 
         // 3) 尝试根目录 /favicon.ico
-        for h in Array(Set([host, wwwHost])) {
-            if let data = await downloadValidImage(urlStr: "\(scheme)://\(h)/favicon.ico", session: session, checkHostBlacklist: true, minDimension: 16) {
+        for h in host == wwwHost ? [host] : [host, wwwHost] {
+            if let data = await downloadValidImage(urlStr: "\(scheme)://\(h)/favicon.ico", session: session, checkHostBlacklist: true, minDimension: 64) {
                 return data
             }
-        }
-
-        // 4) 稳定回退 Google Favicon（sz=128）；Google 无图标时仅返回 16×16 默认灰地球，>=24px 即真实品牌图标
-        let s2 = "https://www.google.com/s2/favicons?domain=\(host)&sz=128"
-        if let data = await downloadValidImage(urlStr: s2, session: session, checkHostBlacklist: false, minDimension: 24) {
-            return data
         }
 
         return nil

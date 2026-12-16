@@ -5,6 +5,7 @@ struct GearMetadataReviewSheet: View {
     @Environment(\.dismiss) private var dismiss
 
     let targets: [GearMetadataTarget]
+    var batchReport: GearMetadataReview? = nil
     var onApplied: () -> Void = {}
 
     @State private var review = GearMetadataReview()
@@ -18,6 +19,16 @@ struct GearMetadataReviewSheet: View {
             Text(L10n.t("补全皂基与香调", "Fill Soap Base & Scent Notes"))
                 .font(.title2.bold())
 
+            if batchReport != nil {
+                DisclosureGroup(L10n.t("自动写入 \(review.applied) 项 · 跳过 \(review.skipped) 项", "Applied \(review.applied) · Skipped \(review.skipped)")) {
+                    ScrollView {
+                        ForEach(review.appliedCandidates) { proposal in
+                            Text("\(proposal.item.canonicalDisplayName) · \(proposal.field.label) · \(proposal.value)")
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                    }.frame(maxHeight: 90)
+                }
+            }
             if isLoading {
                 ProgressView(value: Double(completedCount), total: Double(max(1, targets.count))) {
                     Text(L10n.t("正在查询器材 \(completedCount)/\(targets.count)", "Looking up gear \(completedCount)/\(targets.count)"))
@@ -46,14 +57,14 @@ struct GearMetadataReviewSheet: View {
                 }
 
                 if review.proposals.isEmpty {
-                    Text(L10n.t("没有可应用的补全建议。", "No suggestions to apply."))
+                    Text(L10n.t("没有待核对的建议。", "No suggestions pending review."))
                         .foregroundStyle(.secondary)
                     Spacer()
                 } else {
                     ScrollView {
                         LazyVStack(alignment: .leading, spacing: 14) {
-                            group(review.proposals.filter(\.highConfidence), cited: true)
-                            group(review.proposals.filter { !$0.highConfidence }, cited: false)
+                            group(review.proposals.filter(\.canAutoApply), cited: true)
+                            group(review.proposals.filter { !$0.canAutoApply }, cited: false)
                         }
                         .padding(.trailing, 8)
                     }
@@ -65,6 +76,9 @@ struct GearMetadataReviewSheet: View {
             HStack {
                 Button(L10n.t("关闭", "Close")) { dismiss() }
                     .keyboardShortcut(.cancelAction)
+                if batchReport != nil {
+                    Button(L10n.t("清除报告", "Clear Report")) { onApplied(); dismiss() }
+                }
                 Spacer()
                 Button(L10n.t("保存所选（\(selected.count)）", "Save Selected (\(selected.count))"), action: apply)
                     .buttonStyle(.borderedProminent)
@@ -83,11 +97,12 @@ struct GearMetadataReviewSheet: View {
             SectionCard {
                 VStack(alignment: .leading, spacing: 10) {
                     HStack {
-                        Text(cited ? L10n.t("来自已关联的本地剃须皂", "From a Linked Soap in Your Library") : L10n.t("待核对", "Needs Review"))
+                        Text(cited ? L10n.t("高可信建议", "High-Confidence Suggestions") : L10n.t("待核对", "Needs Review"))
                             .font(.headline)
                             .foregroundStyle(cited ? Color.primary : ShaveTheme.amber)
                         Spacer()
-                        let ids = Set(proposals.map(\.id))
+                        let groups = Dictionary(grouping: proposals, by: \.fieldID)
+                        let ids = Set(proposals.filter { $0.versionHint == nil && groups[$0.fieldID]?.count == 1 }.map(\.id))
                         let allSelected = ids.isSubset(of: selected)
                         Button(allSelected ? L10n.t("取消本组", "Deselect Group")
                                : cited ? L10n.t("全选", "Select All")
@@ -99,19 +114,17 @@ struct GearMetadataReviewSheet: View {
                             }
                         }
                         .controlSize(.small)
-                    }
-
-                    if !cited {
-                        Text(L10n.t("网页摘录由 AI 提供，尚未与网页原文核对。请打开来源核实后再勾选。",
-                                    "These AI-supplied excerpts have not been checked against the pages. Open the sources before selecting."))
-                            .font(.callout).foregroundStyle(.secondary)
+                        .disabled(ids.isEmpty)
                     }
 
                     ForEach(proposals) { proposal in
                         Toggle(isOn: Binding(
                             get: { selected.contains(proposal.id) },
                             set: { checked in
-                                if checked { selected.insert(proposal.id) }
+                                if checked {
+                                    selected.subtract(proposals.filter { $0.fieldID == proposal.fieldID }.map(\.id))
+                                    selected.insert(proposal.id)
+                                }
                                 else { selected.remove(proposal.id) }
                             }
                         )) {
@@ -119,6 +132,9 @@ struct GearMetadataReviewSheet: View {
                                 Text("\(proposal.item.canonicalDisplayName) · \(proposal.field.label)")
                                     .fontWeight(.semibold)
                                 Text(proposal.value)
+                                if let hint = proposal.versionHint {
+                                    Text(hint).foregroundStyle(ShaveTheme.amber)
+                                }
                                 if proposal.matchingSoapKey != nil {
                                     Text(L10n.t("沿用同款皂 · \(proposal.original)", "From matching soap · \(proposal.original)"))
                                         .foregroundStyle(.secondary)
@@ -134,7 +150,7 @@ struct GearMetadataReviewSheet: View {
                                     }
                                 }
                                 if !proposal.unsupportedTerms.isEmpty {
-                                    Text(L10n.t("所列摘录未支持，已排除：\(proposal.unsupportedTerms.joined(separator: "、"))",
+                                    Text(L10n.t("原文未支持，已排除：\(proposal.unsupportedTerms.joined(separator: "、"))",
                                                 "Excluded because absent from the excerpt: \(proposal.unsupportedTerms.joined(separator: ", "))"))
                                         .font(.callout)
                                         .foregroundStyle(.secondary)
@@ -150,6 +166,12 @@ struct GearMetadataReviewSheet: View {
     }
 
     private func load() async {
+        if let batchReport {
+            review = batchReport
+            errorMessage = batchReport.stopReason
+            isLoading = false
+            return
+        }
         guard !targets.isEmpty else {
             isLoading = false
             return
@@ -160,7 +182,7 @@ struct GearMetadataReviewSheet: View {
             review = try await WebGearRecognizer.shared.supplementGearMetadata(targets: targets, config: config) { count in
                 await MainActor.run { completedCount = count }
             }
-            selected = Set(review.proposals.filter(\.highConfidence).map(\.id))
+            selected = Set(review.proposals.filter(\.canAutoApply).map(\.id))
             errorMessage = review.stopReason
         } catch is CancellationError {
             return

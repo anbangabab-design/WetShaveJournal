@@ -47,6 +47,7 @@ struct GearCatalogSnapshot {
     var catalogNamesByCategory: [GearCategory: [String]]
     fileprivate let usageHistoryByItemID: [String: [GearUse]]
     fileprivate let usageOrdinalsByEntryID: [String: [GearIdentity: Int]]
+    let itemsByDisplayName: [GearCategory: [String: [GearItem]]]
     fileprivate let itemsByIdentity: [GearIdentity: GearItem]
 
     func item(for identity: GearIdentity) -> GearItem? {
@@ -93,6 +94,7 @@ struct GearCatalogSnapshot {
         catalogNamesByCategory: [:],
         usageHistoryByItemID: [:],
         usageOrdinalsByEntryID: [:],
+        itemsByDisplayName: [:],
         itemsByIdentity: [:]
     )
 }
@@ -321,6 +323,9 @@ enum GearCatalogService {
             catalogNamesByCategory: catalogNamesByCategory,
             usageHistoryByItemID: usageHistoryByItemID,
             usageOrdinalsByEntryID: usageOrdinalsByEntryID,
+            itemsByDisplayName: itemsByCategory.mapValues { items in
+                Dictionary(grouping: items) { GearKnowledgeBase.normalizeKey($0.canonicalDisplayName) }
+            },
             itemsByIdentity: itemsByIdentity
         )
     }
@@ -414,6 +419,7 @@ enum GearCatalogService {
             dst.scentNotes = src.scentNotes
             dst.scentNotesCleared = src.scentNotesCleared
         }
+        if dst.ratings == nil { dst.ratings = src.ratings }
         dst.inheritProductAttributes(from: src.productAttributes)
         if dst.knotSize == nil, let ks = src.knotSize { dst.knotSize = ks }
         if dst.knotShape == nil, let sh = src.knotShape { dst.knotShape = sh }
@@ -458,6 +464,7 @@ enum GearCatalogService {
                 soapBaseCleared: category == .soap ? agg.override.soapBaseCleared : nil,
                 scentNotes: category.supportsSample ? agg.override.scentNotes : nil,
                 scentNotesCleared: category.supportsSample ? agg.override.scentNotesCleared : nil,
+                ratings: agg.override.ratings,
                 productAttributes: agg.override.productAttributes,
                 knotSize: agg.override.knotSize,
                 knotShape: agg.override.knotShape,

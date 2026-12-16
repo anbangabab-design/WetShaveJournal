@@ -681,7 +681,7 @@ struct AILogoFinderService: Sendable {
 
     /// 智能提取网页中的品牌主标（优先级：<header> 内 logo <img> → JSON-LD "logo" → apple-touch-icon / icon → og:image）
     /// 自动跳过国家旗帜图标、.svg 与平台黑名单域名
-    static func extractSmartHTMLCandidates(html: String, baseURL: URL, isWayback: Bool = false) -> [(url: String, source: LogoCandidateSource)] {
+    static func extractSmartHTMLCandidates(html: String, baseURL: URL, isWayback: Bool = false, includeSocialPreview: Bool = true) -> [(url: String, source: LogoCandidateSource)] {
         var found: [(String, LogoCandidateSource)] = []
         var seen: Set<String> = []
 
@@ -757,6 +757,7 @@ struct AILogoFinderService: Sendable {
             }
         }
 
+        guard includeSocialPreview else { return Array(found.prefix(12)) }
         // 4) <meta property="og:image">
         let ogPatterns = [
             #"(?i)<meta[^>]+property=["']og:image["'][^>]+content=["']([^"']+)["']"#,

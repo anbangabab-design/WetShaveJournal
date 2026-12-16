@@ -53,12 +53,13 @@ struct EntryEditorSheet: View {
         .atg: "",
         .pickup: ""
     ]
-    @State private var shaveResult: ShaveResult = .bbs
-    @State private var irritation: IrritationLevel = .painless
+    @State private var shaveResult: ShaveResult?
+    @State private var irritation: IrritationLevel?
     @State private var processNote: String = ""
     @State private var saveErrorMessage: String? = nil
     @State private var selectedGearBindings: [GearCategory: (text: String, item: GearItem)] = [:]
 
+    @State private var initialized = false
     @State private var appliedRazorText = ""
 
     private func selectedGear(_ category: GearCategory, text: String) -> GearItem? {
@@ -224,8 +225,11 @@ struct EntryEditorSheet: View {
         .frame(minWidth: 540, idealWidth: 720, maxWidth: .infinity,
                minHeight: 340, idealHeight: min(760, (NSScreen.main?.visibleFrame.height ?? 840) - 100), maxHeight: .infinity)
         .onAppear {
-            loadInitialValues()
-            appliedRazorText = GearKnowledgeBase.normalizeKey(razor)
+            if !initialized {
+                loadInitialValues()
+                appliedRazorText = GearKnowledgeBase.normalizeKey(razor)
+                initialized = true
+            }
         }
         .background {
             PhotoKeyEventScope { event in handlePhotoPasteKey(event) }
@@ -469,8 +473,9 @@ struct EntryEditorSheet: View {
                         .font(.system(size: 12.5))
                         .foregroundStyle(.secondary)
                     Picker("Closeness", selection: $shaveResult) {
+                        Text(L10n.t("未评", "—")).tag(ShaveResult?.none)
                         ForEach(ShaveResult.allCases) { r in
-                            Text(r.displayName).tag(r)
+                            Text(r.displayName).tag(Optional(r))
                         }
                     }
                     .pickerStyle(.segmented)
@@ -483,8 +488,9 @@ struct EntryEditorSheet: View {
                         .font(.system(size: 12.5))
                         .foregroundStyle(.secondary)
                     Picker("Comfort", selection: $irritation) {
+                        Text(L10n.t("未评", "—")).tag(IrritationLevel?.none)
                         ForEach(IrritationLevel.allCases) { l in
-                            Text(l.displayName).tag(l)
+                            Text(l.displayName).tag(Optional(l))
                         }
                     }
                     .pickerStyle(.segmented)
@@ -1029,7 +1035,18 @@ struct EntryEditorSheet: View {
             return
         }
 
-        if let latest = store.database.entries.first {
+        if let defaults = JournalDefaults(entries: store.database.entries, on: date) {
+            let latest = defaults.source
+            afterShower = latest.afterShower.hasPrefix("是")
+            hotTowel = latest.hotTowel
+            useAlum = latest.alum.hasPrefix("是")
+            loadingMethod = SoapLoadingMethod(rawValue: latest.loadingMethod) ?? .brushLoad
+            let process = defaults.process
+            if !process.passes.isEmpty {
+                selectedPasses = Dictionary(process.passes.map { ($0.pass, $0.setting) }, uniquingKeysWith: { _, last in last })
+            }
+            shaveResult = process.result
+            irritation = process.irritation
             preShave = latest.preShave == "无" ? "" : latest.preShave
             afterShave = latest.afterShave == "无" ? "" : latest.afterShave
             bowlName = latest.bowl

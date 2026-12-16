@@ -74,13 +74,16 @@ enum SOTDTextEscaper {
 
 enum SOTDShareTheme: String, CaseIterable, Identifiable, Hashable {
     case lightPaper
-    case darkFilm
+    case darkFilm, barber, instant, minimal
 
     var id: String { rawValue }
 
     var displayName: String {
         switch self {
         case .lightPaper: return L10n.t("浅色纸感", "Light Paper")
+        case .barber: return L10n.t("英伦理容", "Barbershop")
+        case .instant: return L10n.t("拍立得", "Instant")
+        case .minimal: return L10n.t("极简", "Minimal")
         case .darkFilm: return L10n.t("暗色胶片", "Dark Film")
         }
     }
@@ -175,7 +178,9 @@ struct SOTDShareCardPayload: Equatable {
             let (_, ov) = store.resolveGear(category: category, rawValue: raw)
             let rawBrand = ov.brand.trimmingCharacters(in: .whitespacesAndNewlines)
             let brand = BrandLogoCache.shouldSkipBrand(rawBrand) ? "" : rawBrand
-            var model = ov.displayModel
+            let catalog = store.catalogSnapshot
+            let item = catalog.item(for: GearIdentity(category: category, override: ov))
+            var model = item.map { catalog.modelLabel(for: $0) } ?? ov.displayModel
             if !brand.isEmpty, let prefix = model.range(of: brand, options: [.anchored, .caseInsensitive]),
                let next = model[prefix.upperBound...].first, next.isWhitespace {
                 model = model[prefix.upperBound...].trimmingCharacters(in: .whitespacesAndNewlines)
@@ -204,7 +209,7 @@ struct SOTDShareCardPayload: Equatable {
                 category: category,
                 slotLabel: slotLabel,
                 primaryName: model.isEmpty ? raw : model,
-                secondarySpecs: extras.joined(separator: " · "),
+                secondarySpecs: extras.filter { !model.components(separatedBy: " · ").contains($0) }.joined(separator: " · "),
                 brand: brand
             )
         }
@@ -304,11 +309,13 @@ enum SOTDShareCardLayoutPlanner {
             size.width > 0 && size.height > 0 ? size.height / size.width : nil
         }
         let width: CGFloat = ratio == nil ? 560 : 600
-        let photoHeight = ratio.map { ceil(width * min(1.4, max(0.45, $0))) } ?? 0
+        let margins = 2 * options.theme.photoInset
+        let photoHeight = ratio.map { ceil((width - margins) * min(1.4, max(0.45, $0))) + margins } ?? 0
         let placement: SOTDSharePhotoPlacement = photoHeight > 0 ? .topBanner(width: width, height: photoHeight) : .none
         let note = options.includeFreeNote && !payload.freeNote.isEmpty ? payload.freeNote : nil
-        let contentHeight = photoHeight + measureContent(canvasWidth: width, metaLine: payload.metaLine,
-                                                        rows: payload.gearRows, note: note)
+        let contentHeight = options.theme.mastheadHeight + photoHeight + measureContent(
+            canvasWidth: width, metaLine: payload.metaLine, rows: payload.gearRows, note: note
+        )
         return SOTDShareLayoutPlan(
             canvasSize: CGSize(width: width, height: max(280, ceil(contentHeight))),
             photoPlacement: placement, visibleGearRows: payload.gearRows, displayedNote: note
@@ -393,15 +400,8 @@ struct SOTDShareCardView: View {
 
     private var isDark: Bool { options.theme == .darkFilm }
 
-    private var paperBackground: Color {
-        isDark
-            ? Color(red: 0.085, green: 0.088, blue: 0.098)
-            : Color(red: 0.980, green: 0.974, blue: 0.960)
-    }
-
-    private var primaryInk: Color {
-        isDark ? Color(red: 0.945, green: 0.942, blue: 0.925) : Color(red: 0.115, green: 0.120, blue: 0.135)
-    }
+    private var paperBackground: Color { options.theme.paper }
+    private var primaryInk: Color { options.theme.ink }
 
     private var secondaryInk: Color {
         isDark ? Color.white.opacity(0.66) : Color.black.opacity(0.60)
@@ -417,8 +417,18 @@ struct SOTDShareCardView: View {
 
     var body: some View {
         VStack(spacing: 0) {
+            SOTDMasthead(theme: options.theme)
             if let photoImage, case .topBanner(let width, let height) = plan.photoPlacement {
-                photoBanner(image: photoImage, width: width, height: height)
+                let inset = options.theme.photoInset
+                photoBanner(image: photoImage, width: width - 2 * inset, height: height - 2 * inset)
+                    .clipShape(RoundedRectangle(cornerRadius: options.theme == .minimal ? 14 : 0))
+                    .saturation(options.theme == .instant ? 0.85 : 1)
+                    .overlay {
+                        if options.theme == .instant {
+                            Rectangle().strokeBorder(.black.opacity(0.18), lineWidth: 1)
+                        }
+                    }
+                    .padding(inset)
             }
 
             VStack(alignment: .leading, spacing: 0) {
@@ -452,7 +462,7 @@ struct SOTDShareCardView: View {
     private var dateAndResult: some View {
         HStack(alignment: .firstTextBaseline, spacing: 12) {
             Text(payload.date.replacingOccurrences(of: "-", with: "."))
-                .font(.system(size: 26, weight: .semibold, design: .serif))
+                .font(.system(size: 26, weight: options.theme == .minimal ? .bold : .semibold, design: options.theme.dateDesign))
                 .monospacedDigit()
                 .foregroundStyle(primaryInk)
                 .lineLimit(1)
@@ -466,7 +476,7 @@ struct SOTDShareCardView: View {
                         .fontWeight(.semibold)
                         .padding(.horizontal, 8)
                         .padding(.vertical, 3)
-                        .background(payload.resultIsBBS ? ShaveTheme.forestSeal : subtleFill, in: Capsule())
+                        .background(payload.resultIsBBS ? ShaveTheme.forest : subtleFill, in: Capsule())
                         .foregroundStyle(payload.resultIsBBS ? Color.white : primaryInk)
                 }
                 let details = [payload.irritationText, options.includeShaveInterval ? payload.intervalText : nil]
@@ -483,7 +493,7 @@ struct SOTDShareCardView: View {
     }
 
     private var rule: some View {
-        Rectangle().fill(hairlineColor).frame(height: 1)
+        Rectangle().fill(options.theme == .barber ? primaryInk : hairlineColor).frame(height: 1).opacity(options.theme == .minimal ? 0 : 1)
     }
 
     private func photoBanner(image: CGImage, width: CGFloat, height: CGFloat) -> some View {
@@ -535,18 +545,7 @@ struct SOTDShareCardView: View {
 
     private func gearCell(_ row: SOTDShareGearRow, width: CGFloat) -> some View {
         HStack(alignment: .center, spacing: Layout.logoGap) {
-            Group {
-                if row.brand.isEmpty {
-                    Image(systemName: row.category.icon)
-                        .font(.system(size: 15, weight: .medium))
-                        .foregroundStyle(secondaryInk)
-                } else {
-                    BrandAvatarView(brand: row.brand, size: 32, maxWidth: Layout.logoWidth - 6, requestsMissingLogo: false)
-                }
-            }
-            .frame(width: Layout.logoWidth, height: Layout.logoHeight)
-            .background(subtleFill, in: RoundedRectangle(cornerRadius: 6))
-            .accessibilityHidden(true)
+            if options.theme != .minimal { logo(row) }
 
             VStack(alignment: .leading, spacing: Layout.gearTextGap) {
                 Text(row.caption)
@@ -569,6 +568,21 @@ struct SOTDShareCardView: View {
         .frame(width: width, alignment: .leading)
     }
 
+    private func logo(_ row: SOTDShareGearRow) -> some View {
+        Group {
+            if row.brand.isEmpty {
+                Image(systemName: row.category.icon)
+                    .font(.system(size: 15, weight: .medium))
+                    .foregroundStyle(secondaryInk)
+            } else {
+                BrandAvatarView(brand: row.brand, size: 32, maxWidth: Layout.logoWidth - 6, requestsMissingLogo: false)
+            }
+        }
+        .frame(width: Layout.logoWidth, height: Layout.logoHeight)
+        .background(subtleFill, in: RoundedRectangle(cornerRadius: 6))
+        .accessibilityHidden(true)
+    }
+
     private var footer: some View {
         HStack(alignment: .firstTextBaseline, spacing: Layout.footerGap) {
             Text(payload.metaLine)
@@ -576,7 +590,7 @@ struct SOTDShareCardView: View {
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
 
-            Text("WETSHAVE JOURNAL")
+            Text(options.theme == .instant ? "WETSHAVE   /   SOTD" : "WETSHAVE JOURNAL")
                 .font(.system(size: 10, weight: .semibold))
                 .tracking(1.35)
                 .fixedSize()

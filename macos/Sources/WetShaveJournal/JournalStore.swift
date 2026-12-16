@@ -75,6 +75,7 @@ final class JournalStore: ObservableObject {
     private var cachedCatalogSnapshot: GearCatalogSnapshot? = nil
     private var cachedStatisticsSnapshot: StatisticsSnapshot? = nil
 
+    let metadataBatch = MetadataBatch()
     let repository: JournalRepository
     let photoStorage: PhotoStorageService
     @Published private(set) var photoReloadToken: UInt64 = 0
@@ -747,11 +748,11 @@ final class JournalStore: ObservableObject {
         return executePlan(plan)
     }
 
-    func applyGearMetadata(_ proposals: [GearMetadataProposal]) throws -> (applied: Int, skipped: Int) {
+    func applyGearMetadata(_ proposals: [GearMetadataProposal]) throws -> MetadataFillPlan {
         guard !isReadOnlyProtected else { throw JournalPersistenceError.readOnlyProtected }
         let plan = GearMutationService.planMetadataFill(proposals, in: database)
         if plan.applied > 0 { try commit(plan.database) }
-        return (plan.applied, plan.skipped)
+        return plan
     }
 
     @discardableResult

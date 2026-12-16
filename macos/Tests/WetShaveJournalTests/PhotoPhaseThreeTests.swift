@@ -152,13 +152,20 @@ final class PhotoPhaseThreeTests: XCTestCase {
         XCTAssertEqual(short.height, 444, accuracy: 0.001)
 
         let sample = try makeCGImage(width: 800, height: 500)
+        var distinctDesigns = Set<Data>()
         for theme in SOTDShareTheme.allCases {
             options.theme = theme
             let rendered = try XCTUnwrap(SOTDShareCardRenderer.render(payload: payload, photoImage: sample, options: options))
             XCTAssertEqual(rendered.pixelWidth, 1200)
             XCTAssertEqual(rendered.pixelHeight, Int(rendered.plan.canvasSize.height * 2))
             XCTAssertFalse(rendered.pngData.isEmpty)
+            XCTAssertNil(rendered.plan.displayedNote)
+            distinctDesigns.insert(rendered.pngData)
+            if let destination = ProcessInfo.processInfo.environment["WSJ_TEMPLATE_PREVIEWS"] {
+                try rendered.pngData.write(to: URL(fileURLWithPath: destination).appendingPathComponent(theme.rawValue + ".png"))
+            }
         }
+        XCTAssertEqual(distinctDesigns.count, SOTDShareTheme.allCases.count)
 
         options.forceTextOnly = true
         options.includeFreeNote = true

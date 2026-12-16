@@ -145,15 +145,8 @@ struct SOTDShareSheet: View {
                 // 右侧：3 组克制控制开关 + 多图切换 + 降级/待同步提示
                 ScrollView {
                     VStack(alignment: .leading, spacing: 18) {
-                        // 1. 配色
-                        controlBlock(title: L10n.t("配色风格", "Color Style")) {
-                            Picker("Theme", selection: $options.theme) {
-                                ForEach(SOTDShareTheme.allCases) { t in
-                                    Text(t.displayName).tag(t)
-                                }
-                            }
-                            .pickerStyle(.segmented)
-                            .labelsHidden()
+                        controlBlock(title: L10n.t("分享模板", "Template")) {
+                            SOTDTemplatePicker(options: $options, payload: currentPayload, image: (photoLoad?.request == photoRequest ? photoLoad?.image : nil))
                         }
 
                         controlBlock(title: L10n.t("卡片语言", "Card Language")) {

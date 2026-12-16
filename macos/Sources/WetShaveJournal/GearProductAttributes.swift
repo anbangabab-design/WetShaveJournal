@@ -93,3 +93,12 @@ extension GearItem {
 
     var linkedSoapKey: String? { productValues(.linkedSoap).first }
 }
+
+enum SoapBaseDisplay {
+    static func shortName(_ original: String) -> String {
+        switch GearKnowledgeBase.normalizeKey(original).replacingOccurrences(of: "-", with: "") {
+        case "ck6", "ck6formula", "ultrapremiumformulack6", "ultrapremiumck6formula": "CK-6"
+        default: original
+        }
+    }
+}

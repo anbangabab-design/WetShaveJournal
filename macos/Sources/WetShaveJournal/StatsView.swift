@@ -584,7 +584,7 @@ struct StatsView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
             ScrollView {
-                VStack(alignment: .leading, spacing: 22) {
+                VStack(alignment: .leading, spacing: 16) {
                     // 顶部标题 + AI 复盘按钮
                     HStack(alignment: .center) {
                         Text(L10n.t("数据统计", "Statistics"))
@@ -671,7 +671,7 @@ struct StatsView: View {
 
                     // 顶部 KPI 概览
                     LazyVGrid(
-                        columns: [GridItem(.adaptive(minimum: 170, maximum: 280), spacing: 16)],
+                        columns: Array(repeating: GridItem(.flexible(), spacing: 12), count: contentWidth >= 780 ? 5 : (contentWidth >= 520 ? 3 : 2)),
                         spacing: 16
                     ) {
                         KPICard(title: L10n.t("总刮剃", "Total Shaves"), value: "\(entries.count)")
@@ -695,6 +695,7 @@ struct StatsView: View {
                     }
 
                     // 第一行（全宽）：股票大盘风纯折线趋势图（删掉活跃热力图）
+                    GearUsageDashboard(catalog: store.catalogSnapshot, width: contentWidth - 52)
                     trendLineSection
 
                     // 第二行（响应式：宽屏三列 / 半屏两环+一柱 / 窄屏单列）
@@ -1643,7 +1644,7 @@ private struct KPICard: View {
     var footnote: String? = nil
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 6) {
                 Text(title)
                     .font(.system(size: 14, weight: .medium))
@@ -1656,10 +1657,10 @@ private struct KPICard: View {
                 }
             }
             Text(value)
-                .font(.system(size: 30, weight: .bold, design: .rounded))
+                .font(.system(size: 26, weight: .bold, design: .rounded))
                 .foregroundStyle(.primary)
         }
-        .padding(18)
+        .padding(13)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .background(RoundedRectangle(cornerRadius: 15, style: .continuous).fill(ShaveTheme.cardBackground(scheme)))
         .overlay(RoundedRectangle(cornerRadius: 15, style: .continuous).stroke(ShaveTheme.cardBorder(scheme), lineWidth: 1))
