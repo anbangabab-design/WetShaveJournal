@@ -22,7 +22,7 @@ struct GearLibraryView: View {
 
     @State private var selectedCategory: GearCategory = .razor
     @AppStorage("WetShaveJournal.gearView") private var viewMode: GearViewMode = .byBrand
-    private var sizing = GearCardSizing()
+    private(set) var sizing = GearCardSizing()
     @State private var sortMode: GearSortMode = .usageCount
     @State private var prioritizeActive: Bool = true
     @State private var searchText: String = ""
@@ -727,7 +727,7 @@ private struct FilterChipLabel: View {
 }
 
 private struct BrandSectionView: View {
-    private var sizing = GearCardSizing()
+    private(set) var sizing = GearCardSizing()
     @EnvironmentObject private var store: JournalStore
     @Environment(\.colorScheme) private var scheme
     let group: BrandGroup

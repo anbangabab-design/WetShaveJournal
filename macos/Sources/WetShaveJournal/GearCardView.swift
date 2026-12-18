@@ -9,7 +9,7 @@ struct GearCardView: View {
     let onEdit: () -> Void
     let onOpenJournalEntry: (String) -> Void
 
-    private var sizing = GearCardSizing()
+    private(set) var sizing = GearCardSizing()
     private var compact: Bool { sizing.width < 164 }
 
     private struct CompactPill: Identifiable {
