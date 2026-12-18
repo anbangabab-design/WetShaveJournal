@@ -5,6 +5,7 @@ struct GearMetadataReviewSheet: View {
     @Environment(\.dismiss) private var dismiss
 
     let targets: [GearMetadataTarget]
+    var method: MetadataLookup = .catalog
     var batchReport: GearMetadataReview? = nil
     var onApplied: () -> Void = {}
 
@@ -16,10 +17,14 @@ struct GearMetadataReviewSheet: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text(L10n.t("补全皂基与香调", "Fill Soap Base & Scent Notes"))
+            Text(L10n.t("补全器材资料", "Fill Gear Details"))
                 .font(.title2.bold())
 
-            if batchReport != nil {
+            if batchReport?.isCatalog ?? (method == .catalog) {
+                Text(L10n.t("WSDB · ShaveIndex  仅保存勾选的空白项。不同版本请核对包装。",
+                            "WSDB · ShaveIndex  Only checked, empty fields will be saved. Check the label for variations."))
+                    .font(.callout).foregroundStyle(.secondary)
+            } else if batchReport != nil {
                 DisclosureGroup(L10n.t("自动写入 \(review.applied) 项 · 跳过 \(review.skipped) 项", "Applied \(review.applied) · Skipped \(review.skipped)")) {
                     ScrollView {
                         ForEach(review.appliedCandidates) { proposal in
@@ -44,11 +49,36 @@ struct GearMetadataReviewSheet: View {
                     Text(L10n.t("本次未能使用联网搜索。请检查当前通道的联网设置。", "Web search was unavailable. Check the current provider's search settings."))
                         .foregroundStyle(.secondary)
                 }
+                if !review.unavailableCatalogs.isEmpty {
+                    Text(L10n.t("暂时无法查询 \(review.unavailableCatalogs.joined(separator: "、"))，可稍后重试。",
+                                "Catalog unavailable: \(review.unavailableCatalogs.joined(separator: ", ")). Try again later."))
+                        .foregroundStyle(.secondary)
+                }
+                if !review.catalogWarnings.isEmpty {
+                    DisclosureGroup(L10n.t("\(review.catalogWarnings.count) 件与现有记录不同，保留原值",
+                                           "\(review.catalogWarnings.count) items differ. Saved values are preserved.")) {
+                        ScrollView {
+                            VStack(alignment: .leading, spacing: 5) {
+                                ForEach(review.catalogWarnings.indices, id: \.self) { index in
+                                    let warning = review.catalogWarnings[index]
+                                    Link(warning.excerpt, destination: warning.url)
+                                }
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        }.frame(maxHeight: 72)
+                    }
+                }
+                if !review.noMatch.isEmpty {
+                    DisclosureGroup(L10n.t("\(review.noMatch.count) 件未匹配，核对品牌和型号后可重试",
+                                           "No match for \(review.noMatch.count) items. Check brand and model.")) {
+                        ScrollView { Text(review.noMatch.joined(separator: " · ")).textSelection(.enabled) }
+                            .frame(maxHeight: 72)
+                    }
+                }
                 if !review.failedProducts.isEmpty {
                     DisclosureGroup(L10n.t("\(review.failedProducts.count) 件查询失败", "\(review.failedProducts.count) lookups failed")) {
-                        Text(review.failedProducts.joined(separator: " · "))
-                            .foregroundStyle(.secondary)
-                            .textSelection(.enabled)
+                        ScrollView { Text(review.failedProducts.joined(separator: " · ")).textSelection(.enabled) }
+                            .frame(maxHeight: 72)
                     }
                 }
                 if review.unusedFields > 0 {
@@ -63,8 +93,11 @@ struct GearMetadataReviewSheet: View {
                 } else {
                     ScrollView {
                         LazyVStack(alignment: .leading, spacing: 14) {
-                            group(review.proposals.filter(\.canAutoApply), cited: true)
-                            group(review.proposals.filter { !$0.canAutoApply }, cited: false)
+                            let groups = Dictionary(grouping: review.proposals) {
+                                review.isCatalog ? $0.catalogsAgree : $0.canAutoApply
+                            }
+                            group(groups[true] ?? [], cited: true)
+                            group(groups[false] ?? [], cited: false)
                         }
                         .padding(.trailing, 8)
                     }
@@ -95,9 +128,11 @@ struct GearMetadataReviewSheet: View {
     private func group(_ proposals: [GearMetadataProposal], cited: Bool) -> some View {
         if !proposals.isEmpty {
             SectionCard {
-                VStack(alignment: .leading, spacing: 10) {
+                LazyVStack(alignment: .leading, spacing: 10) {
                     HStack {
-                        Text(cited ? L10n.t("高可信建议", "High-Confidence Suggestions") : L10n.t("待核对", "Needs Review"))
+                        let trustedLabel = review.isCatalog ? L10n.t("两库一致", "Both catalogs agree")
+                                                            : L10n.t("高可信建议", "High-Confidence Suggestions")
+                        Text(cited ? trustedLabel : L10n.t("待核对", "Needs Review"))
                             .font(.headline)
                             .foregroundStyle(cited ? Color.primary : ShaveTheme.amber)
                         Spacer()
@@ -131,7 +166,7 @@ struct GearMetadataReviewSheet: View {
                             VStack(alignment: .leading, spacing: 4) {
                                 Text("\(proposal.item.canonicalDisplayName) · \(proposal.field.label)")
                                     .fontWeight(.semibold)
-                                Text(proposal.value)
+                                Text(proposal.field.productField?.display(proposal.value) ?? proposal.value)
                                 if let hint = proposal.versionHint {
                                     Text(hint).foregroundStyle(ShaveTheme.amber)
                                 }
@@ -179,7 +214,7 @@ struct GearMetadataReviewSheet: View {
         let config = store.aiConfig
         defer { isLoading = false }
         do {
-            review = try await WebGearRecognizer.shared.supplementGearMetadata(targets: targets, config: config) { count in
+            review = try await method.lookup(targets, config: config) { count in
                 await MainActor.run { completedCount = count }
             }
             selected = Set(review.proposals.filter(\.canAutoApply).map(\.id))

@@ -267,14 +267,14 @@ struct GearLibraryView: View {
                     .labelsHidden()
                     .frame(width: 136)
 
-                    if category.supportsSample {
-                        MetadataBatchButton(batch: store.metadataBatch) {
+                    if category.supportsMetadata {
+                        MetadataBatchButton(batch: store.metadataBatch) { method in
                             let soaps = category == .afterShave ? store.gearItems(for: .soap) : []
                             let targets = rawItems.compactMap {
                                 GearMetadataTarget(item: $0, in: store.database,
                                                    requesting: Set(GearMetadataField.allCases), soaps: soaps)
                             }
-                            store.metadataBatch.start(targets, store: store)
+                            store.metadataBatch.start(targets, store: store, method: method)
                         } showReport: {
                             showMetadataReview = true
                         }

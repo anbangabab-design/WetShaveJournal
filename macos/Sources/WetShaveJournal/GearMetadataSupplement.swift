@@ -1,7 +1,11 @@
 import Foundation
 
+extension GearCategory {
+    var supportsMetadata: Bool { self == .soap || self == .preShave || self == .afterShave }
+}
+
 enum GearMetadataField: String, CaseIterable, Identifiable, Hashable, Sendable {
-    case soapBase, scentNotes, soapFormula, scentFamilies, ingredients, alcohol
+    case soapBase, scentNotes, soapFormula, scentFamilies, ingredients, alcohol, preShaveTexture
 
     var id: Self { self }
 
@@ -105,6 +109,10 @@ struct GearMetadataSource: Identifiable, Sendable {
 }
 
 struct GearMetadataReview: Sendable {
+    var isCatalog = false
+    var noMatch: [String] = []
+    var unavailableCatalogs: [String] = []
+    var catalogWarnings: [GearMetadataSource] = []
     var proposals: [GearMetadataProposal] = []
     var failedProducts: [String] = []
     var unavailableFields = 0
@@ -231,6 +239,7 @@ extension WebGearRecognizer {
     Return only explicitly evidenced information. Never invent scent notes. Keep the base name and version verbatim. For scentNotes and ingredients give short Simplified Chinese values and their original terms, one per pair. Include at most 8 distinctive ingredients, excluding generic water, salts and long chemical names. Preserve full stated scent notes, including compound notes. For classifications, cite the actual phrase supporting the classification and map it to the exact allowed label.
     soapFormula: 荤皂 or 素皂. Animal-derived milk or lanolin counts as 荤皂. Only use 素皂 when supported by the formula or an explicit claim.
     alcohol: 含酒精 or 无酒精. This refers to ethanol or denatured alcohol, not fatty alcohols.
+    preShaveTexture: 须前油, 须前霜, 须前凝胶 or 须前皂. Only use an explicitly stated pre-shave product type.
     scentFamilies: the single dominant family, one of 理发店、美食调、东方调、古龙、馥奇调、木质调、柑橘调、皮革/烟草、水生/清新、花香调、无香. Use 无香 only when explicitly unscented.
     Each evidence object must contain the exact product/detail page URL returned by web search (do not use homepages), a short original quote, and whether it supports the proposed value. Match all original terms in a supporting quotation. List conflicting evidence with supports=false and its conflicting quotation. If the evidence derives from another listed publisher, use that publisher's original source or omit the duplicate.
     Omit fields with no source. Return only JSON, repeating the exact input id and name once per item:

@@ -7,11 +7,11 @@ enum AppMetadata {
     static var version: String {
         (Bundle.main.object(forInfoDictionaryKey: "WSJReleaseVersion") as? String)
             ?? (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String)
-            ?? "1.5.2"
+            ?? "1.5.3"
     }
 
     static var build: String {
-        (Bundle.main.infoDictionary?["CFBundleVersion"] as? String) ?? "39"
+        (Bundle.main.infoDictionary?["CFBundleVersion"] as? String) ?? "40"
     }
 }
 

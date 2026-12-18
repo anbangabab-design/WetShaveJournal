@@ -12,7 +12,8 @@ final class MetadataBatch: ObservableObject {
 
     func start(
         _ targets: [GearMetadataTarget], store: JournalStore,
-        recognizer: WebGearRecognizer = .shared
+        recognizer: WebGearRecognizer = .shared, method: MetadataLookup = .ai,
+        catalog: GearReferenceService = .shared
     ) {
         guard !running, report == nil, !store.isReadOnlyProtected else { return }
         guard !targets.isEmpty else {
@@ -30,12 +31,17 @@ final class MetadataBatch: ObservableObject {
                 task = nil
             }
             do {
-                var result = try await recognizer.supplementGearMetadata(targets: targets, config: config) {
-                    [weak self] count in
-                    await self?.advance(count)
+                var result = try await method.lookup(targets, config: config, recognizer: recognizer, catalog: catalog) {
+                    count in await self.advance(count)
                 }
                 try Task.checkCancellation()
                 guard let store, store.dataDirectoryURL == directory else { return }
+                if result.isCatalog {
+                    report = result
+                    store.showToast(L10n.t("资料库返回 \(result.proposals.count) 项建议，点「补全报告」核对",
+                                           "Found \(result.proposals.count) suggestions. Open the report to review."))
+                    return
+                }
                 let trusted = result.proposals.filter(\.canAutoApply)
                 if !trusted.isEmpty {
                     do {
@@ -66,9 +72,26 @@ final class MetadataBatch: ObservableObject {
     func clear() { if !running { report = nil } }
 }
 
+struct MetadataLookupMenu: View {
+    var batch = false
+    let start: (MetadataLookup) -> Void
+
+    var body: some View {
+        Menu {
+            Button(L10n.t("查询资料库，核对后保存", "Search catalogs and review")) { start(.catalog) }
+            Button(batch ? L10n.t("AI 联网补全，自动保存高可信项", "AI search and auto-save trusted fields")
+                         : L10n.t("AI 联网补全", "Fill with AI web search")) { start(.ai) }
+        } label: {
+            Label(L10n.t("补全缺失属性", "Fill Missing Attributes"), systemImage: "text.badge.plus")
+        }
+        .fixedSize()
+        .help(L10n.t("资料库使用 WSDB 和 ShaveIndex，不消耗 AI 额度", "WSDB and ShaveIndex lookups use no AI credits."))
+    }
+}
+
 struct MetadataBatchButton: View {
     @ObservedObject var batch: MetadataBatch
-    let start: () -> Void
+    let start: (MetadataLookup) -> Void
     let showReport: () -> Void
 
     var body: some View {
@@ -82,10 +105,7 @@ struct MetadataBatchButton: View {
         } else if batch.report != nil {
             Button(L10n.t("补全报告", "Review results"), action: showReport)
         } else {
-            Button(action: start) {
-                Label(L10n.t("补全缺失属性", "Fill Missing Attributes"), systemImage: "text.badge.plus")
-            }
-            .help(L10n.t("后台查询本分类，自动保存高可信结果，疑问项留待核对", "Fill trusted fields in this category in the background"))
+            MetadataLookupMenu(batch: true, start: start)
         }
     }
 }

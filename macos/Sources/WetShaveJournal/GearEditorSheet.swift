@@ -61,6 +61,7 @@ struct GearEditorSheet: View {
     @State private var saveErrorMessage: String? = nil
     @State private var showAILogoFinder: Bool = false
     @State private var showMetadataReview = false
+    @State private var lookupMethod: MetadataLookup = .catalog
 
     private var mergeCandidates: [GearItem] {
         guard let current = item else { return [] }
@@ -588,7 +589,7 @@ struct GearEditorSheet: View {
         .frame(width: 680, height: 760)
         .onAppear { populate() }
         .onChange(of: store.revision) {
-            if category.supportsSample { refreshMetadata() }
+            if category.supportsMetadata { refreshMetadata() }
         }
         .sheet(isPresented: $showAILogoFinder) {
             AILogoFinderSheet(
@@ -598,7 +599,7 @@ struct GearEditorSheet: View {
             .environmentObject(store)
         }
         .sheet(isPresented: $showMetadataReview) {
-            GearMetadataReviewSheet(targets: metadataTarget.map { [$0] } ?? []) {
+            GearMetadataReviewSheet(targets: metadataTarget.map { [$0] } ?? [], method: lookupMethod) {
                 refreshMetadata()
             }
             .environmentObject(store)
@@ -718,11 +719,10 @@ struct GearEditorSheet: View {
         if category == .afterShave {
             linkedSoapControls
         }
-        if category.supportsSample, item != nil {
-            Button {
+        if category.supportsMetadata, item != nil {
+            MetadataLookupMenu { method in
+                lookupMethod = method
                 showMetadataReview = true
-            } label: {
-                Label(L10n.t("AI 补全缺失属性", "Fill Missing Attributes with AI"), systemImage: "sparkles")
             }
             .controlSize(.small)
             .disabled(metadataTarget == nil)
@@ -932,7 +932,7 @@ struct GearEditorSheet: View {
     }
 
     private func saveGear() {
-        if category.supportsSample { refreshMetadata() }
+        if category.supportsMetadata { refreshMetadata() }
         let rawBrand = brand.trimmingCharacters(in: .whitespacesAndNewlines)
         let cleanBrand = rawBrand.isEmpty ? "品牌未注明" : (GearSanitizer.sanitizeBrand(rawBrand) ?? rawBrand)
         let cleanModel = model.trimmingCharacters(in: .whitespacesAndNewlines)
