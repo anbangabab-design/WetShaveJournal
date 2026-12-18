@@ -16,13 +16,19 @@ final class GearUsageDashboardTests: XCTestCase {
         }
         let catalog = GearCatalogService.buildSnapshot(from: JournalDatabase(entries: entries), revision: 1)
         XCTAssertEqual(catalog.items(for: .razor).count, 75)
-        for width: CGFloat in [320, 600, 820, 1214] {
-            let dashboard = GearUsageDashboard(catalog: catalog, width: width)
-                .frame(width: width).fixedSize(horizontal: false, vertical: true)
-            let view = NSHostingView(rootView: dashboard)
-            let size = view.fittingSize
-            XCTAssertGreaterThan(size.height, 90)
-            XCTAssertLessThanOrEqual(size.height, width >= 810 ? 175 : 235)
+        let savedLanguage = L10n.currentLanguage
+        defer { L10n.currentLanguage = savedLanguage }
+        for language in [AppLanguage.zhHans, .en] {
+            L10n.currentLanguage = language
+            for width: CGFloat in [320, 600, 809, 810, 820, 1214] {
+                let dashboard = GearUsageDashboard(catalog: catalog, width: width)
+                    .frame(width: width).fixedSize(horizontal: false, vertical: true)
+                let view = NSHostingView(rootView: dashboard)
+                let size = view.fittingSize
+                let context = "language=\(language.rawValue), width=\(width)"
+                XCTAssertGreaterThan(size.height, 90, context)
+                XCTAssertLessThanOrEqual(size.height, width >= 810 ? 175 : 235, context)
+            }
         }
     }
 }

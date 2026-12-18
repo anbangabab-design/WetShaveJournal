@@ -194,7 +194,10 @@ private struct UsageRankRow: View {
                 Text(row.change == 0 ? "—" : String(format: "%+d", row.change))
                     .foregroundStyle(row.change > 0 ? ShaveTheme.forest : Color.secondary)
             }
-        }.font(.caption).frame(minWidth: 28)
+        }
+        .font(.caption)
+        .fixedSize(horizontal: true, vertical: false)
+        .frame(minWidth: 28)
     }
 }
 
