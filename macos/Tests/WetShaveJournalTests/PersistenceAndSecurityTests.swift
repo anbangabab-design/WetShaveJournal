@@ -198,27 +198,22 @@ final class PersistenceAndSecurityTests: XCTestCase {
         let a = try XCTUnwrap(AIEndpointOrigin("https://service-a.example/v1"))
         let b = try XCTUnwrap(AIEndpointOrigin("HTTPS://SERVICE-B.EXAMPLE:443/v2"))
         XCTAssertEqual(b.account, "https://service-b.example")
-        var items = [a: "dummy-bound-a"]
-        var reads: [AIEndpointOrigin] = []
-        let first = AIConfig.load(defaults: defaults, hasLegacyCredential: true) { origin in
-            reads.append(origin); return items[origin]
-        }
-        XCTAssertEqual(reads, [b]); XCTAssertNotNil(first.warning); XCTAssertTrue(first.config.apiKey.isEmpty)
-        XCTAssertEqual(items.count, 1)
+        let items = [a: "dummy-bound-a", b: "dummy-bound-b"]
+        let first = AIConfig.load(defaults: defaults, hasLegacyCredential: true)
+        XCTAssertNotNil(first.warning)
+        XCTAssertTrue(first.config.apiKey.isEmpty)
+        XCTAssertEqual(first.config.credentialOrigin, b)
         XCTAssertEqual(defaults.string(forKey: LegacyAICredentials.defaultsKey), "dummy-unbound")
         XCTAssertTrue(FileManager.default.fileExists(atPath: oldFile.path))
-        items[b] = "dummy-bound-b"
-        let bound = AIConfig.load(defaults: defaults, hasLegacyCredential: true) { items[$0] }
-        XCTAssertEqual(bound.config.apiKey, "dummy-bound-b"); XCTAssertNil(bound.warning)
-        XCTAssertFalse(bound.config.description.contains("dummy-bound-b"))
+        var bound = first.config
+        bound.apiKey = try XCTUnwrap(items[b])
+        XCTAssertFalse(bound.description.contains("dummy-bound-b"))
         XCTAssertEqual(AIEndpointOrigin("https://service-b.example/v1"), b)
         XCTAssertNotEqual(AIEndpointOrigin("https://service-b.example:8443/v1"), b)
         XCTAssertNil(AIEndpointOrigin("https://user:pass@service-b.example/v1"))
         XCTAssertNil(AIEndpointOrigin("https://service-b.example/v1?q=test"))
         XCTAssertNil(AIEndpointOrigin("https://service-b.example:70000/v1"))
         XCTAssertEqual(AIEndpointOrigin("http://[::1]:8317/v1")?.account, "http://[::1]:8317")
-        let denied = AIConfig.load(defaults: defaults, hasLegacyCredential: true) { _ in throw KeychainStoreError.osStatus(-25293) }
-        XCTAssertTrue(denied.config.apiKey.isEmpty); XCTAssertNotNil(denied.warning)
         try LegacyAICredentials.remove(defaults: defaults, at: oldFile)
         XCTAssertFalse(LegacyAICredentials.exist(defaults: defaults, at: oldFile))
         XCTAssertEqual(items, [a: "dummy-bound-a", b: "dummy-bound-b"])

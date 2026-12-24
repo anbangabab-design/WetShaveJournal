@@ -88,12 +88,18 @@ struct GearLibraryView: View {
     }
 
     private var filteredItems: [GearItem] {
+        items(matching: productFilters)
+    }
+
+    private func items(matching filters: [GearProductField: String]) -> [GearItem] {
         rawItems.filter { item in
             if onlyPending && !item.isPending { return false }
             if let st = filterStatus, item.status != st { return false }
-            for (field, value) in productFilters {
+            for (field, value) in filters {
                 if field == .linkedSoap {
                     if (item.linkedSoapKey != nil) != (value == "linked") { return false }
+                } else if value.isEmpty {
+                    if !item.productValues(field).isEmpty { return false }
                 } else if !item.productValues(field).contains(value) {
                     return false
                 }
@@ -132,6 +138,7 @@ struct GearLibraryView: View {
                 || matMatch
                 || (item.soapBase?.localizedCaseInsensitiveContains(q) ?? false)
                 || (item.scentNotes?.localizedCaseInsensitiveContains(q) ?? false)
+                || (q == "东方调" && item.productValues(.scentFamilies) == ["琥珀调"])
                 || GearProductField.fields(for: selectedCategory).filter { $0 != .linkedSoap }.contains { field in
                     item.productValues(field).contains {
                         $0.localizedCaseInsensitiveContains(q) || field.display($0).localizedCaseInsensitiveContains(q)
@@ -306,7 +313,9 @@ struct GearLibraryView: View {
                         Image(systemName: "magnifyingglass")
                             .font(.system(size: 14))
                             .foregroundStyle(.secondary)
-                        TextField(L10n.t("搜索品牌、型号、材质、手柄...", "Search brand, model, spec..."), text: $searchText)
+                        TextField(selectedCategory.supportsSample
+                                  ? L10n.t("搜索品牌、型号、香调、风格", "Brand, model, scent, style")
+                                  : L10n.t("搜索品牌、型号、材质、手柄...", "Search brand, model, spec..."), text: $searchText)
                             .textFieldStyle(.plain)
                             .font(.system(size: 14.5))
                         if !searchText.isEmpty {
@@ -638,8 +647,12 @@ struct GearLibraryView: View {
         let selected = productFilters[field]
         return Menu {
             Button(L10n.t("全部", "All")) { productFilters[field] = nil }
-            ForEach(values, id: \.self) { value in
-                Button(productFilterLabel(field, value: value)) { productFilters[field] = value }
+            if field == .scentFamilies || field == .shavingStyle {
+                scentFilterOptions(field)
+            } else {
+                ForEach(values, id: \.self) { value in
+                    Button(productFilterLabel(field, value: value)) { productFilters[field] = value }
+                }
             }
         } label: {
             FilterChipLabel(title: selected.map { productFilterLabel(field, value: $0) } ?? field.label,
@@ -649,7 +662,44 @@ struct GearLibraryView: View {
         .disabled(values.isEmpty)
     }
 
+    @ViewBuilder
+    private func scentFilterOptions(_ field: GearProductField) -> some View {
+        let matches = items(matching: productFilters.filter { $0.key != field })
+        let counts = Dictionary(grouping: matches) { $0.productValues(field).first ?? "" }.mapValues(\.count)
+        if field == .scentFamilies {
+            ForEach(ScentTaxonomy.groups) { group in
+                let used = group.choices.map(\.0).filter { counts[$0] != nil }
+                if !used.isEmpty {
+                    Section(group.label) {
+                        ForEach(used, id: \.self) { scentFilterChoice(field, $0, counts) }
+                    }
+                }
+            }
+            Divider()
+            scentFilterChoice(field, "无香", counts)
+        } else {
+            ForEach(field.options, id: \.self) { scentFilterChoice(field, $0, counts) }
+        }
+        scentFilterChoice(field, "", counts)
+    }
+
+    @ViewBuilder
+    private func scentFilterChoice(_ field: GearProductField, _ value: String, _ counts: [String: Int]) -> some View {
+        if let count = counts[value] {
+            Button {
+                productFilters[field] = productFilters[field] == value ? nil : value
+            } label: {
+                let title = productFilterLabel(field, value: value) + " · \(count)"
+                if productFilters[field] == value { Label(title, systemImage: "checkmark") }
+                else { Text(title) }
+            }
+        }
+    }
+
     private func productFilterLabel(_ field: GearProductField, value: String) -> String {
+        if value.isEmpty {
+            return field == .scentFamilies ? L10n.t("未分类", "Unclassified") : L10n.t("未标风格", "No style set")
+        }
         if field == .linkedSoap {
             return value == "linked" ? L10n.t("已关联", "Linked") : L10n.t("未关联", "Unlinked")
         }

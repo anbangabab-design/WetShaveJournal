@@ -1,31 +1,29 @@
 import Foundation
 
 enum GearProductField: String, CaseIterable, Identifiable, Sendable {
-    case soapFormula, scentFamilies, ingredients, alcohol, bowlType, preShaveTexture, linkedSoap
+    case soapFormula, scentFamilies, shavingStyle, ingredients, alcohol, bowlType, preShaveTexture, afterShaveType, linkedSoap
 
     var id: Self { self }
 
     var label: String {
         switch self {
         case .soapFormula: L10n.t("荤 / 素", "Soap Formula")
-        case .scentFamilies: L10n.t("香型大类", "Scent Families")
+        case .scentFamilies: L10n.t("主香调", "Primary Scent")
+        case .shavingStyle: L10n.t("湿剃风格", "Shaving Style")
         case .ingredients: L10n.t("特色成分", "Key Ingredients")
         case .alcohol: L10n.t("酒精", "Alcohol")
         case .bowlType: L10n.t("材质 / 类型", "Material / Type")
         case .preShaveTexture: L10n.t("质地类型", "Texture")
+        case .afterShaveType: L10n.t("须后类型", "Aftershave Type")
         case .linkedSoap: L10n.t("关联同款剃须皂", "Link Matching Soap")
         }
     }
 
     private var choices: [(String, String)] {
         switch self {
-        case .soapFormula: [("荤皂", "Animal-Based"), ("素皂", "Vegan")]
-        case .scentFamilies: [
-            ("理发店", "Barbershop"), ("美食调", "Gourmand"), ("东方调", "Amber / Oriental"),
-            ("古龙", "Cologne"), ("馥奇调", "Fougère"), ("木质调", "Woody"), ("柑橘调", "Citrus"),
-            ("皮革/烟草", "Leather / Tobacco"), ("水生/清新", "Aquatic / Fresh"),
-            ("花香调", "Floral"), ("无香", "Unscented")
-        ]
+        case .soapFormula: [("荤皂", "With Animal Fat"), ("素皂", "No Animal Fat")]
+        case .scentFamilies: ScentTaxonomy.families
+        case .shavingStyle: ScentTaxonomy.styles
         case .alcohol: [("含酒精", "Contains Alcohol"), ("无酒精", "Alcohol-Free")]
         case .bowlType: [
             ("陶瓷", "Ceramic"), ("树脂", "Resin"), ("3D打印", "3D-Printed"), ("不锈钢", "Stainless Steel"),
@@ -33,6 +31,9 @@ enum GearProductField: String, CaseIterable, Identifiable, Sendable {
         ]
         case .preShaveTexture: [
             ("须前油", "Oil"), ("须前霜", "Cream"), ("须前凝胶", "Gel"), ("须前皂", "Soap"), ("其他", "Other")
+        ]
+        case .afterShaveType: [
+            ("须后水", "Splash"), ("须后乳", "Balm"), ("须后凝胶", "Gel"), ("须后膏", "Wax"), ("其他", "Other")
         ]
         case .ingredients, .linkedSoap: []
         }
@@ -47,8 +48,8 @@ enum GearProductField: String, CaseIterable, Identifiable, Sendable {
 
     static func fields(for category: GearCategory) -> [Self] {
         switch category {
-        case .soap: [.soapFormula, .scentFamilies, .ingredients]
-        case .afterShave: [.alcohol, .scentFamilies, .linkedSoap]
+        case .soap: [.scentFamilies, .shavingStyle, .soapFormula, .ingredients]
+        case .afterShave: [.scentFamilies, .shavingStyle, .afterShaveType, .alcohol, .linkedSoap]
         case .bowl: [.bowlType]
         case .preShave: [.preShaveTexture]
         default: []
@@ -63,8 +64,7 @@ enum GearProductField: String, CaseIterable, Identifiable, Sendable {
         case .ingredients: return Array(unique.filter { $0.count <= 30 }.prefix(8))
         case .linkedSoap: return Array(unique.filter { $0.hasPrefix("剃须皂|") }.prefix(1))
         case .scentFamilies:
-            let valid = unique.filter { options.contains($0) }
-            return valid.contains("无香") ? ["无香"] : Array(valid.prefix(2))
+            return ScentTaxonomy.primary(unique).map { [$0] } ?? []
         default: return Array(unique.filter { options.contains($0) }.prefix(1))
         }
     }

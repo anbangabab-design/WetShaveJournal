@@ -2,14 +2,14 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
-VERSION="1.5.3"
+VERSION="1.5.3.3"
 if [[ "$VERSION" =~ ^([0-9]+\.[0-9]+\.[0-9]+)(\.[0-9]+)?$ ]]; then
   BUNDLE_SHORT_VERSION="${BASH_REMATCH[1]}"
 else
   printf 'Invalid app release version: %s\n' "$VERSION" >&2
   exit 64
 fi
-BUILD_NUM="40"
+BUILD_NUM="44"
 APP_NAME="WetShaveJournal"
 ARCH_TAG="arm64"
 SYS_APP="/Applications/${APP_NAME}.app"
@@ -41,6 +41,26 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
+
+# A local install must not silently change an established signing identity.
+# macOS synthesizes a version-specific cdhash requirement for old ad-hoc builds.
+check_local_replacement() {
+  local current="$1" replacement="$2" requirement
+  if /usr/bin/pgrep -x "$APP_NAME" >/dev/null; then
+    echo "请先在旧版中保存 API Key 并退出应用，再安装本地更新。安装包已保留。" >&2
+    return 1
+  fi
+  [ -d "$current" ] || return 0
+  requirement="$(/usr/bin/codesign -d -r- "$current" 2>&1 | sed -n -E 's/^(# )?designated => //p')" || return 1
+  case "$requirement" in
+    'cdhash '*) return 0 ;; # First migration from an ad-hoc build.
+    '') echo "无法确认旧版签名，已保留旧版。" >&2; return 1 ;;
+  esac
+  if ! /usr/bin/codesign --verify --strict -R "=$requirement" "$replacement" 2>/dev/null; then
+    echo "新版本签名与已安装版本不匹配，可能影响钥匙串访问。已保留旧版，请检查签名设置。" >&2
+    return 1
+  fi
+}
 
 # Copy and verify on the destination volume before moving an existing app.
 # In case replacement (or interruption) fails, restore the previous app or
@@ -86,6 +106,9 @@ publish_app_copy() (
     printf 'Unexpected path during replacement: %s\n' "$destination" >&2
     return 1
   fi
+  if [ "$destination" = "$SYS_APP" ]; then
+    check_local_replacement "$destination" "$candidate" || return 1
+  fi
   if [ -d "$destination" ]; then mv -h "$destination" "$previous" || return 1; fi
   mv -h "$candidate" "$destination" || return 1
   committed=1
@@ -110,11 +133,27 @@ TMP_UPDATER_BIN="$WORK_ROOT/WetShaveJournalUpdater"
 TMP_CACHE="$WORK_ROOT/swift-module-cache"
 SDK_PATH="${WSJ_SDK_PATH:-$(xcrun --sdk macosx --show-sdk-path)}"
 
-# 可选正式发布签名/公证环境变量（本地默认走 ad-hoc 签名，绝不伪造 Developer ID 状态）：
+# 显式发布签名与 CI 保持原流程。本地使用同一开发签名，避免每次编译都改变钥匙串识别的应用身份。
 #   WSJ_APP_SIGN_IDENTITY="Developer ID Application: ..."
 #   WSJ_NOTARY_PROFILE="AC_PASSWORD_PROFILE"
 APP_SIGN_IDENTITY="${WSJ_APP_SIGN_IDENTITY:--}"
 NOTARY_PROFILE="${WSJ_NOTARY_PROFILE:-}"
+LOCAL_DEVELOPMENT=0
+SIGNING_DESCRIPTION="ad-hoc"
+if [ "$APP_SIGN_IDENTITY" != "-" ]; then
+  SIGNING_DESCRIPTION="explicit release identity"
+elif [ -z "${WSJ_APP_SIGN_IDENTITY:-}" ] && [ -z "${CI:-}" ] && [ -z "$NOTARY_PROFILE" ]; then
+  # Choose only an unambiguous Apple Development identity. Never pick a team at random.
+  development_id="$(/usr/bin/security find-identity -v -p codesigning 2>/dev/null |
+    awk '/"Apple Development: / { count++; id=$2 } END { if (count == 1) print id }')" || development_id=""
+  if [[ "$development_id" =~ ^[0-9a-fA-F]{40}$ ]]; then
+    APP_SIGN_IDENTITY="$development_id"
+    LOCAL_DEVELOPMENT=1
+    SIGNING_DESCRIPTION="Apple Development (local use only)"
+  else
+    echo "未找到唯一的本机开发签名。临时签名可能导致更新后需要重新授权钥匙串。" >&2
+  fi
+fi
 
 # Workspace runners may already sandbox the compiler and reject a nested Swift macro sandbox.
 SWIFT_PLUGIN_FLAGS=()
@@ -176,9 +215,12 @@ cat << EOF > "$APP/Contents/Info.plist"
 </plist>
 EOF
 
-echo "[3/5] Signing ${APP} (identity: ${APP_SIGN_IDENTITY})..."
+echo "[3/5] Signing ${APP} ($SIGNING_DESCRIPTION)..."
 touch "$APP"
-if [ "$APP_SIGN_IDENTITY" = "-" ]; then
+if [ "$LOCAL_DEVELOPMENT" -eq 1 ]; then
+  codesign --force --timestamp=none --sign "$APP_SIGN_IDENTITY" --identifier com.personal.wetshavejournal.updater "$APP/Contents/Helpers/WetShaveJournalUpdater"
+  codesign --force --timestamp=none --sign "$APP_SIGN_IDENTITY" "$APP"
+elif [ "$APP_SIGN_IDENTITY" = "-" ]; then
   codesign --force --deep --sign - "$APP"
 else
   codesign --force --deep --options runtime --timestamp --sign "$APP_SIGN_IDENTITY" "$APP"
@@ -216,7 +258,7 @@ if ! hdiutil create \
 fi
 rm -rf "$DMG_STAGE_DIR"
 
-if [ "$APP_SIGN_IDENTITY" != "-" ]; then
+if [ "$LOCAL_DEVELOPMENT" -eq 0 ] && [ "$APP_SIGN_IDENTITY" != "-" ]; then
   codesign --force --timestamp --sign "$APP_SIGN_IDENTITY" "$DMG_PATH"
 fi
 
@@ -306,7 +348,7 @@ fi
 
 echo ""
 echo "Build & packaging complete (v${VERSION}, Build ${BUILD_NUM}):"
-echo "  Signing: $([ "$APP_SIGN_IDENTITY" = "-" ] && echo "ad-hoc (local build only)" || echo "$APP_SIGN_IDENTITY")"
+echo "  Signing: $SIGNING_DESCRIPTION"
 echo "  App:     $OUTPUT_APP_DIR/${APP_NAME}.app"
 echo "  Zip:     $ZIP_PATH"
 echo "  Dmg:     $DMG_PATH"

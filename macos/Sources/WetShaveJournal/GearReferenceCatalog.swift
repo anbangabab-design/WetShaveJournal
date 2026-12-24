@@ -4,11 +4,13 @@ import Foundation
 enum GearReferenceCatalog: String, CaseIterable, Sendable {
     case wsdb = "WSDB"
     case shaveIndex = "ShaveIndex"
+    case scents = "ShaveIndex · Scents"
 
     var sitemap: URL {
         switch self {
         case .wsdb: URL(string: "https://wetshavingdatabase.com/sitemap.xml")!
         case .shaveIndex: URL(string: "https://shaveindex.com/sitemap-produkte.xml")!
+        case .scents: URL(string: "https://shaveindex.com/sitemap-duefte.xml")!
         }
     }
 
@@ -16,6 +18,7 @@ enum GearReferenceCatalog: String, CaseIterable, Sendable {
         switch self {
         case .wsdb: #"<loc>\s*https://(?:wsdb\.pages\.dev|(?:www\.)?wetshavingdatabase\.com)/software/([a-z0-9-]+)/?\s*</loc>"#
         case .shaveIndex: #"<loc>\s*https://shaveindex\.com/en/product/([a-z0-9-]+/[a-z0-9-]+)/?\s*</loc>"#
+        case .scents: #"<loc>\s*https://shaveindex\.com/en/scent/([a-z0-9-]+/[a-z0-9-]+)/?\s*</loc>"#
         }
     }
 
@@ -23,11 +26,17 @@ enum GearReferenceCatalog: String, CaseIterable, Sendable {
     struct Index: Sendable {
         var wsdb: [String: [URL]] = [:]
         var byMaker: [String: [String]] = [:]
+        var scents: [String: [URL]] = [:]
 
         func links(for item: GearItem) -> [URL] {
             let maker = ReferenceProduct.maker(item.brand)
-            let model = ReferenceProduct.model(item.model, category: item.category)
-            guard !maker.isEmpty, model.count >= 2 else { return [] }
+            let models = ReferenceProduct.models(for: item)
+            guard !maker.isEmpty, !models.isEmpty else { return [] }
+            if !scents.isEmpty {
+                guard item.category.supportsSample else { return [] }
+                let urls = models.flatMap { scents[maker + "/" + $0] ?? [] }
+                return urls.count == 1 ? urls : []
+            }
             let types: [String]
             switch item.category {
             case .soap: types = ["soap", "cream"]
@@ -38,17 +47,28 @@ enum GearReferenceCatalog: String, CaseIterable, Sendable {
             if !wsdb.isEmpty {
                 let keys = Set([ReferenceProduct.key(item.brand), maker])
                 return keys.sorted().flatMap { brand in
-                    types.flatMap { wsdb[brand + model + $0] ?? [] }
+                    models.sorted().flatMap { model in
+                        types.flatMap { wsdb[brand + model + $0] ?? [] }
+                    }
                 }
             }
             let candidates = (byMaker[maker] ?? []).filter { path in
                 let slug = String(path.split(separator: "/").last ?? "")
                 let key = slug.replacingOccurrences(of: "-", with: "")
-                guard key.contains(model), !key.contains("bundle"), !key.contains("giftset") else { return false }
+                // A partial match like "II" inside "III" must not consume the candidate limit.
+                guard models.contains(where: { model in
+                    guard let range = key.range(of: model) else { return false }
+                    if model.last?.isNumber == true { return key[range.upperBound...].first?.isNumber != true }
+                    if model.hasSuffix("ii") { return !key[range.upperBound...].hasPrefix("i") }
+                    return true
+                }), !key.contains("bundle"), !key.contains("giftset"),
+                      !slug.contains("-starter-kit-"), !slug.hasSuffix("-set") else { return false }
                 let pre = key.contains("preshave") || key.contains("preandpostshave")
-                let post = key.contains("aftershave") || key.contains("splash") || key.contains("balm")
+                let post = ["aftershave", "splash", "balm", "rasierwasser", "lotiondubarbier"].contains(where: key.contains)
+                let soap = ["soap", "cream", "rasierseife", "rasiercreme", "savondubarbier",
+                            "savonaraser", "saponedabarba", "cremadabarba"].contains(where: key.contains)
                 switch item.category {
-                case .soap: return !pre && !post && (key.contains("soap") || key.contains("cream"))
+                case .soap: return !pre && !post && soap
                 case .preShave: return pre
                 case .afterShave: return !pre && post
                 default: return false
@@ -79,6 +99,12 @@ enum GearReferenceCatalog: String, CaseIterable, Sendable {
             case .shaveIndex:
                 let maker = String(slug.prefix { $0 != "/" })
                 result.byMaker[ReferenceProduct.maker(maker), default: []].append(slug)
+            case .scents:
+                let maker = ReferenceProduct.maker(String(slug.prefix { $0 != "/" }))
+                let scent = ReferenceProduct.key(String(slug.split(separator: "/").last ?? ""))
+                if let url = URL(string: "https://shaveindex.com/en/scent/" + slug) {
+                    result.scents[maker + "/" + scent, default: []].append(url)
+                }
             }
         }
         guard !seen.isEmpty else { throw URLError(.cannotParseResponse) }
@@ -105,7 +131,34 @@ struct ReferenceProduct: Sendable {
         case "simpson": return "simpsons"
         case "ethosgroomingessentials": return "ethos"
         case "cellamilano": return "cella"
+        case "elysiansoapshop", "elysiansoapworks": return "elysian"
+        case "terryssoap": return "hwayeonsoapco"
+        case "phoenixshaving", "paa": return "phoenixartisanaccoutrements"
+        case "martindecandre", "mdc": return "martindecandre"
+        case "sv1945": return "saponificiovaresino"
+        case "stirlingsoapcompany": return "stirlingsoapco"
         default: return key(brand)
+        }
+    }
+
+    /// Only expand verified synonyms within one maker. Never discard edition numbers or colors.
+    static func models(for item: GearItem) -> Set<String> {
+        let model = model(item.model, category: item.category)
+        guard model.count >= 2 else { return [] }
+        switch (maker(item.brand), model) {
+        case ("martindecandre", "nature"), ("martindecandre", "naturel"):
+            return ["nature", "naturel"]
+        case ("saponificiovaresino", "felcearomatica"), ("saponificiovaresino", "aromaticfern"):
+            return ["felcearomatica", "aromaticfern"]
+        case ("razorock", "thedeadsea"), ("razorock", "deadsea"):
+            return ["thedeadsea", "deadsea"]
+        case ("proraso", "redsandalwood"):
+            return ["redsandalwood", "sandalwood"]
+        case ("phoenixartisanaccoutrements", _) where model.hasPrefix("doppelganger"):
+            return [model, model.replacingOccurrences(of: "doppelganger", with: "doppelgaenger")]
+        case ("hags", _) where model.hasPrefix("returnofthemeanone") && !model.hasSuffix("christmasspecialedition"):
+            return [model, model + "christmasspecialedition"]
+        default: return [model]
         }
     }
 
@@ -114,7 +167,7 @@ struct ReferenceProduct: Sendable {
         switch category {
         case .preShave: suffix = #"\s+pre[- ]?shave (oil|cream|gel|soap)$"#
         case .soap: suffix = #"\s+(shave|shaving) (cream|soap)$"#
-        case .afterShave: suffix = #"\s+after[- ]?shave( splash| lotion| balm)?$"#
+        case .afterShave: suffix = #"\s+after[- ]?shave( splash| lotion| balm| gel| wax)?$"#
         default: return key(text)
         }
         return key(text.replacingOccurrences(of: suffix, with: "", options: [.regularExpression, .caseInsensitive]))
@@ -122,8 +175,10 @@ struct ReferenceProduct: Sendable {
 
     func matches(_ item: GearItem) -> Bool {
         guard Self.maker(brand) == Self.maker(item.brand) else { return false }
+        if category == "Scent" {
+            return item.category.supportsSample && Self.models(for: item).contains(Self.key(name))
+        }
         let type = Self.key(category)
-        let detail = Self.key(item.name + " " + item.model)
         switch item.category {
         case .soap:
             guard ["soap", "cream", "shavingsoap", "shavingcream", "shavesoap", "shavestick"].contains(type),
@@ -132,16 +187,33 @@ struct ReferenceProduct: Sendable {
             guard type.hasPrefix("preshave") || Self.key(name).contains("preshave")
                 || Self.key(name).contains("preandpostshave") else { return false }
         case .afterShave:
-            guard ["aftershave", "aftershavesplash", "aftershavebalm", "aftershavelotion", "balm"].contains(type)
+            guard ["aftershave", "aftershavesplash", "aftershavebalm", "aftershavelotion", "aftershavegel",
+                   "aftershavewax", "balm"].contains(type)
                 else { return false }
-            let balm = type.contains("balm") || Self.key(name).contains("balm")
-            if (detail.contains("balm") && !balm) || (detail.contains("splash") && balm) { return false }
+            if let saved = item.productValues(.afterShaveType).first ?? Self.afterShaveForm(item.name + " " + item.model),
+               let form = afterShaveForm, saved != form { return false }
         default: return false
         }
-        let model = Self.model(item.model, category: item.category)
-        guard model.count >= 2 else { return false }
-        let title = Self.model(name, category: item.category)
-        return title == Self.key(brand) + model || title == model || Self.key(properties["scent"] ?? "") == model
+        let models = Self.models(for: item)
+        var unversioned = name
+        if let base = properties["base"], let open = name.lastIndex(of: "("), name.last == ")" {
+            let label = String(name[name.index(after: open)..<name.index(before: name.endIndex)])
+            if Self.baseKey(base) == Self.baseKey(label) || base.hasPrefix(label + " (") {
+                unversioned = String(name[..<open]).trimmingCharacters(in: .whitespaces)
+            }
+        }
+        let title = Self.model(unversioned, category: item.category)
+        if let scent = properties["scent"], !models.contains(Self.key(scent)) {
+            return false
+        }
+        guard unversioned == name || properties["scent"] != nil else { return false }
+        return models.contains(title) || models.contains { title == Self.key(brand) + $0 }
+    }
+
+    private static func decoded(_ text: String) -> String {
+        text.replacingOccurrences(of: "&#39;", with: "'")
+            .replacingOccurrences(of: "&#x27;", with: "'")
+            .replacingOccurrences(of: "&amp;", with: "&")
     }
 
     init(data: Data, url: URL) throws {
@@ -154,19 +226,24 @@ struct ReferenceProduct: Sendable {
                   let root = try? JSONSerialization.jsonObject(with: Data(html[range].utf8)) as? [String: Any]
             else { continue }
             let product = root["mainEntity"] as? [String: Any] ?? root
-            guard product["@type"] as? String == "Product" || product["additionalType"] as? String == "https://schema.org/Product",
-                  let name = product["name"] as? String, let type = product["category"] as? String,
+            guard let name = product["name"] as? String, let type = product["category"] as? String,
                   let brand = (product["brand"] as? [String: Any])?["name"] as? String else { continue }
+            if type == "Scent" {
+                guard url.host == "shaveindex.com", url.path.hasPrefix("/en/scent/"),
+                      product["url"] as? String == url.absoluteString else { continue }
+            } else {
+                guard product["@type"] as? String == "Product" || product["additionalType"] as? String == "https://schema.org/Product",
+                      !url.path.hasPrefix("/en/scent/") else { continue }
+            }
             self.url = url
-            self.brand = brand
-            self.name = name
+            self.brand = Self.decoded(brand)
+            self.name = Self.decoded(name)
             self.category = type
             var fields = [String: String]()
             for entry in product["additionalProperty"] as? [[String: Any]] ?? [] {
                 if let field = entry["name"] as? String, let value = entry["value"] as? String,
                    let text = GearMetadataField.trimmed(value), text.count <= 4096 {
-                    fields[field.lowercased()] = text.replacingOccurrences(of: "&#39;", with: "'")
-                        .replacingOccurrences(of: "&amp;", with: "&")
+                    fields[field.lowercased()] = Self.decoded(text)
                 }
             }
             if url.host == "wetshavingdatabase.com",

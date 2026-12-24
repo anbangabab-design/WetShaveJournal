@@ -6,6 +6,7 @@ struct UpdateSheetView: View {
     @EnvironmentObject var updateService: UpdateService
     @EnvironmentObject var store: JournalStore
     @Environment(\.colorScheme) private var scheme
+    @State private var confirmDiscardKey = false
 
     let release: GitHubReleaseInfo
 
@@ -87,6 +88,28 @@ struct UpdateSheetView: View {
                 .background(RoundedRectangle(cornerRadius: 11, style: .continuous).fill(ShaveTheme.subtleSurface(scheme)))
                 .overlay(RoundedRectangle(cornerRadius: 11, style: .continuous).stroke(ShaveTheme.cardBorder(scheme), lineWidth: 1))
 
+                if store.hasUnsavedAIKey {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(L10n.t("更新前请先处理尚未保存的 API Key。", "Your API key is unsaved. Save or discard this edit before updating."))
+                        if let warning = store.keychainWarningMessage {
+                            Text(warning).foregroundStyle(ShaveTheme.amber)
+                        }
+                        HStack {
+                            Button(L10n.t("保存到钥匙串", "Save to Keychain")) { store.saveAIKeyForEndpoint() }
+                            Button(L10n.t("放弃本次输入…", "Discard Edit…")) { confirmDiscardKey = true }
+                                .confirmationDialog(L10n.t("放弃本次输入？已保存的密钥会保留。", "Discard this edit? Saved keys will be kept."),
+                                                    isPresented: $confirmDiscardKey, titleVisibility: .visible) {
+                                    Button(L10n.t("放弃输入", "Discard Edit"), role: .destructive) {
+                                        store.discardUnsavedAIKey()
+                                    }
+                                    Button(L10n.t("取消", "Cancel"), role: .cancel) {}
+                                }
+                        }
+                    }
+                    .font(.callout)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+
                 switch updateService.downloadState {
                 case .idle:
                     if release.hasDirectAsset && !release.hasTrustedDigest {
@@ -148,9 +171,13 @@ struct UpdateSheetView: View {
                             case .openingInstaller:
                                 Text(L10n.t("正在打开安装窗口…", "Opening the installer window…"))
                             case .waitingForBackgroundWork(_, _, let installerOpened):
-                                Text(installerOpened
+                                if store.hasUnsavedAIKey {
+                                    Text(L10n.t("正在等待处理 API Key…", "Waiting for your API key choice…"))
+                                } else {
+                                    Text(installerOpened
                                      ? L10n.t("后台同步结束后，App 会自动退出。", "The app will quit when background work finishes.")
                                      : L10n.t("后台同步结束后，App 会自动完成更新并重启。", "The app will install and relaunch when background work finishes."))
+                                }
                             default:
                                 Text(L10n.t("正在校验安装包大小与 SHA-256 摘要…", "Verifying installer size and SHA-256 checksum…"))
                             }
@@ -262,6 +289,7 @@ struct UpdateSheetView: View {
                             )
                         }
                         .buttonStyle(.borderedProminent)
+                        .disabled(store.hasUnsavedAIKey)
                         .tint(ShaveTheme.accent)
                         .keyboardShortcut(.defaultAction)
                     } else {

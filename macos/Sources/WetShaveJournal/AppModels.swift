@@ -7,11 +7,11 @@ enum AppMetadata {
     static var version: String {
         (Bundle.main.object(forInfoDictionaryKey: "WSJReleaseVersion") as? String)
             ?? (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String)
-            ?? "1.5.3"
+            ?? "1.5.3.3"
     }
 
     static var build: String {
-        (Bundle.main.infoDictionary?["CFBundleVersion"] as? String) ?? "40"
+        (Bundle.main.infoDictionary?["CFBundleVersion"] as? String) ?? "44"
     }
 }
 
@@ -159,8 +159,8 @@ struct AIConfig: Equatable {
     var shouldUseGoogleSearch: Bool { enableGoogleSearch && !isDeepSeekEndpoint }
     var hasSearchTool: Bool { shouldUseDeepSeekWebSearch || shouldUseGoogleSearch }
 
-    static func load(defaults: UserDefaults, hasLegacyCredential: Bool,
-                     read: (AIEndpointOrigin) throws -> String?) -> (config: AIConfig, warning: String?) {
+    // Loading preferences must not access the Keychain, even after an update.
+    static func load(defaults: UserDefaults, hasLegacyCredential: Bool) -> (config: AIConfig, warning: String?) {
         let preset = AIProviderPreset(rawValue: defaults.string(forKey: "WetShaveJournal.AI.Preset") ?? "") ?? .deepseek
         let baseURL = defaults.string(forKey: "WetShaveJournal.AI.BaseURL") ?? preset.defaultBaseURL
         var model = defaults.string(forKey: "WetShaveJournal.AI.Model") ?? preset.defaultModel
@@ -168,19 +168,14 @@ struct AIConfig: Equatable {
         func preference(_ name: String, fallback: Bool) -> Bool {
             defaults.object(forKey: name) == nil ? fallback : defaults.bool(forKey: name)
         }
-        var config = AIConfig(
+        let config = AIConfig(
             enabled: defaults.bool(forKey: "WetShaveJournal.AI.Enabled"),
             preset: preset, baseURL: baseURL, model: model,
             enableWebSearch: preference("WetShaveJournal.AI.EnableWebSearch", fallback: preset.defaultWebSearch),
             enableGoogleSearch: preference("WetShaveJournal.AI.EnableGoogleSearch",
                 fallback: preset.defaultGoogleSearch || (preset == .custom && model.lowercased().contains("gemini")))
         )
-        // Old unscoped keys may belong to any prior provider; the current preference proves nothing.
-        if let origin = config.credentialOrigin {
-            do { config.apiKey = try read(origin) ?? "" }
-            catch { return (config, error.localizedDescription) }
-        }
-        let warning = hasLegacyCredential && config.apiKey.isEmpty
+        let warning = hasLegacyCredential
             ? L10n.t("旧版密钥没有绑定服务地址。请核对当前地址并重新输入密钥；旧凭据仅在你确认后删除。",
                      "Your old key has no verified server. Check the address and re-enter its key; old credentials are removed only on your confirmation.")
             : nil

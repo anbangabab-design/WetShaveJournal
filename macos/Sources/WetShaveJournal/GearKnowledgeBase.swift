@@ -609,7 +609,7 @@ enum GearSanitizer {
         } else {
             clean.handleBrand = nil
         }
-        if let attributes = clean.productAttributes {
+        if let attributes = ScentTaxonomy.current(clean.productAttributes, notes: clean.scentNotes) {
             let allowed = GearProductField.fields(for: category)
             let normalized = allowed.reduce(into: GearProductAttributes()) { result, field in
                 if let values = attributes[field.rawValue] { result[field.rawValue] = field.normalized(values) }

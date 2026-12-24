@@ -24,6 +24,28 @@ struct GearMetadataResponse: Decodable {
                         var proposal = suggestion.proposal(for: target.item, field: field, completion: completion),
                         seen.insert(proposal.value).inserted
                     else { return nil }
+                    if field == .soapFormula, proposal.value == SoapFatRule.withoutFat {
+                        guard SoapFatRule.firstFat(in: target.item.productValues(.ingredients)) == nil else { return nil }
+                        // Complete INCI evidence needs review because an excerpt may be shortened.
+                        if !SoapFatRule.fatFreeClaim(proposal.original) { proposal.highConfidence = false }
+                    }
+                    if field == .alcohol || field == .afterShaveType {
+                        let known = target.item.productValues(.afterShaveType).first
+                            ?? ReferenceProduct.afterShaveForm(target.item.name + " " + target.item.model)
+                        let forms = Set(proposal.sourceLinks.filter { !$0.contradicts }.compactMap {
+                            ReferenceProduct.afterShaveForm($0.url.lastPathComponent + " " + $0.excerpt)
+                        })
+                        guard forms.count <= 1, let form = forms.first ?? known,
+                              known == nil || known == form else { return nil }
+                        if field == .afterShaveType {
+                            guard proposal.value == form, !forms.isEmpty else { return nil }
+                        } else {
+                            // A reference to a different or unspecified version cannot establish ethanol content.
+                            guard !forms.isEmpty, (grouped["afterShaveType"]?.count ?? 0) <= 1 else { return nil }
+                            if let proposed = grouped["afterShaveType"]?.first?.terms.first?.value, form != proposed { return nil }
+                            if known == nil { proposal.highConfidence = false }
+                        }
+                    }
                     if ambiguousBase || suggestion.versionHint != nil {
                         proposal.highConfidence = false
                         if field == .soapBase {
@@ -47,6 +69,7 @@ struct GearMetadataResponse: Decodable {
         func proposal(for item: GearItem, field: GearMetadataField, completion: AIChatCompletionResult)
             -> GearMetadataProposal?
         {
+            if (field == .scentFamilies || field == .shavingStyle) && terms.count != 1 { return nil }
             let citations = sources.prefix(8).compactMap { evidence -> GearMetadataSource? in
                 guard let url = AIChatCompletionResult.citationURL(evidence.url),
                     completion.citationURLs.contains(url), !url.path.split(separator: "/").isEmpty,
@@ -116,6 +139,15 @@ struct GearMetadataResponse: Decodable {
         private static func isValid(_ value: String, original: String, for field: GearMetadataField) -> Bool {
             switch field {
             case .soapBase: value == original && value.count <= 160 && !value.contains(where: \.isNewline)
+            case .shavingStyle: ScentTaxonomy.style(original) == value
+            case .scentFamilies: ReferenceProduct.primaryFamily(original) == value
+            case .soapFormula:
+                value == SoapFatRule.withFat ? SoapFatRule.fatName(original) != nil
+                    : value == SoapFatRule.withoutFat && SoapFatRule.classify(original) == SoapFatRule.withoutFat
+            case .alcohol:
+                value == "含酒精" ? ReferenceProduct.isEthanol(original)
+                    : value == "无酒精" && ["alcoholfree", "noalcohol", "withoutalcohol", "ethanolfree",
+                                           "无酒精", "不含酒精", "不含乙醇"].contains(ReferenceProduct.key(original))
             case .scentNotes, .ingredients:
                 value.count <= 30 && value.range(of: #"\p{Han}"#, options: .regularExpression) != nil
                     && value.range(of: #"[、，,；;|\r\n]"#, options: .regularExpression) == nil

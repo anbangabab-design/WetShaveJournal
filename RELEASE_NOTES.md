@@ -1,3 +1,49 @@
+# WetShaveJournal v1.5.3.3 · Build 44
+
+## 简体中文
+
+- 启动、更新后重启和切换服务时，应用不再自动访问钥匙串。已保存的 API Key 留在本机，日记照常使用。
+- 重启后如需使用 AI，可在「外观与设置 → AI 识别接口」点「从钥匙串读取…」。macOS 可能要求授权。也可手动输入，仅用于本次运行。密钥按服务地址隔离，不随日记同步。
+- 「测试并保存」只在连接成功且配置未变时保存。退出或更新前会提醒处理尚未保存的输入。放弃输入会保留已保存的密钥，删除密钥需要确认。
+
+## English
+
+- Launching, restarting after an update and switching servers no longer access Keychain automatically. Saved API keys stay on this Mac.
+- To use AI after restarting, choose Load from Keychain in Settings under AI Recognition API. macOS may ask for authorization. You can also enter a key for just this session. Keys stay separate for each server and out of journal sync.
+- Test & Save only saves after a successful test with unchanged settings. The app checks for unsaved entries before quitting or updating. Discarding an edit keeps the saved key. Deletion requires confirmation.
+
+# WetShaveJournal v1.5.3.2 · Build 42
+
+## 简体中文
+
+- 剃须皂和须后只选一个主香调。理发店、月桂朗姆和古龙移到可选的「湿剃风格」。两项可以组合筛选，菜单按当前筛选条件显示件数。
+- 皮革调和烟草调分开，东方调改称琥珀调。「无香」和「未分类」分开显示，已有的具体香调和手动留空均保留。
+- 剃须皂按动物油脂区分荤素。羊毛脂、鹅油和动物脂皂化物计入荤皂。仅含蜂蜡、蜂蜜、乳类或蚕丝不会判荤。
+- 编辑成分时，尚未设置的荤素选项会随成分预选，仍可手动修改。资料库与 AI 采用相同判断标准。仅凭部分成分推测的素皂需单独核对。
+
+## English
+
+- Soaps and aftershaves have one primary scent and an optional shaving style. Combine both filters to narrow the library, with live counts for each choice.
+- Leather and tobacco have separate families. Amber replaces Oriental. Unscented and unclassified are distinct. Existing notes and manual clears are preserved.
+- Soap classification now depends on animal fats, including lanolin, goose fat and saponified fats. Beeswax, honey, milk and silk alone do not count.
+- Editing ingredients suggests a formula when one has not been set. Manual choices and cleared values are preserved. Catalog and AI lookups use the same rule. Estimates from partial ingredient lists require review.
+
+# WetShaveJournal v1.5.3.1 · Build 41
+
+## 简体中文
+
+- 须后类型和是否含酒精可以分开记录。器材卡片会显示须前质地和须后类型，香型选项也更齐全。
+- 「补全缺失属性」能识别更多品牌别名和外文品名。商品页缺少香调时，可参考已关联的同名剃须皂与 ShaveIndex 同品牌香型页。已知皂基的通用配方会单独标记，供核对包装。
+- 新增「先查资料库，缺项再用 AI，核对后保存」。纯资料库查询仍然免费。启用 AI 可能消耗额度，保存时会再次检查已填内容和手动留空的字段。
+- 改进同名不同版本的核对。遇到须后水和乳、不同皂基或错误的同名皂关联时，限制跨版本补全。
+
+## English
+
+- Record aftershave type separately from alcohol content. Gear cards now show pre-shave texture and aftershave type. More scent families are available.
+- Catalog lookup recognizes more brand aliases and localized names. Missing scent details can come from a matching linked soap or a maker-specific ShaveIndex scent page. Shared base references are flagged for review.
+- Choose **Search catalogs, then AI for gaps and review** to use AI only for remaining gaps. Catalog-only searches are still free. AI calls may use credits. Saving rechecks existing values and intentionally cleared fields.
+- Version checks reduce mismatches across splashes and balms, soap formulas and incorrect soap links.
+
 # WetShaveJournal v1.5.3 · Build 40
 
 ## 简体中文

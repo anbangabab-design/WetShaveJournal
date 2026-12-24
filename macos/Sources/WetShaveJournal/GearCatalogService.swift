@@ -465,7 +465,7 @@ enum GearCatalogService {
                 scentNotes: category.supportsSample ? agg.override.scentNotes : nil,
                 scentNotesCleared: category.supportsSample ? agg.override.scentNotesCleared : nil,
                 ratings: agg.override.ratings,
-                productAttributes: agg.override.productAttributes,
+                productAttributes: ScentTaxonomy.current(agg.override.productAttributes, notes: agg.override.scentNotes),
                 knotSize: agg.override.knotSize,
                 knotShape: agg.override.knotShape,
                 isSample: agg.override.isSample ?? false,

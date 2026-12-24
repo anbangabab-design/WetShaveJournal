@@ -8,6 +8,7 @@ struct SettingsView: View {
     @Environment(\.colorScheme) private var scheme
 
     @State private var showAPIKey: Bool = false
+    @State private var confirmDeleteKey = false
     @State private var confirmRemoveLegacyAIKey = false
     @State private var isTestingAI: Bool = false
     @State private var aiTestResult: (ok: Bool, message: String)? = nil
@@ -118,7 +119,7 @@ struct SettingsView: View {
                                         if old != store.aiConfig.credentialOrigin { showAPIKey = false }
                                         aiTestResult = nil
                                     }))
-                                    .onSubmit { store.loadAIKeyForEndpoint() }
+                                    .onSubmit { store.restoreSessionAIKey() }
                                     .textFieldStyle(.roundedBorder)
                                     .font(.system(size: 14, design: .monospaced))
                             }
@@ -172,6 +173,10 @@ struct SettingsView: View {
                                     }
                                     .textFieldStyle(.roundedBorder)
                                     .font(.system(size: 14, design: .monospaced))
+                                    .onChange(of: store.aiConfig.apiKey) { _, _ in
+                                        aiTestResult = nil
+                                        confirmDeleteKey = false
+                                    }
 
                                     Button {
                                         showAPIKey.toggle()
@@ -186,8 +191,7 @@ struct SettingsView: View {
 
                                     if !store.aiConfig.apiKey.isEmpty {
                                         Button(role: .destructive) {
-                                            store.clearAIAPIKey()
-                                            aiTestResult = nil
+                                            confirmDeleteKey = true
                                         } label: {
                                             Image(systemName: "trash")
                                                 .font(.system(size: 13.5))
@@ -195,19 +199,31 @@ struct SettingsView: View {
                                                 .contentShape(Rectangle())
                                         }
                                         .buttonStyle(.bordered)
-                                        .help(L10n.t("删除本机保存的 API Key", "Delete saved API key"))
+                                        .help(store.hasUnsavedAIKey
+                                              ? L10n.t("放弃本次输入", "Discard This Edit")
+                                              : L10n.t("删除本机保存的 API Key", "Delete Saved API Key"))
+                                        .confirmationDialog(keyRemovalTitle, isPresented: $confirmDeleteKey, titleVisibility: .visible) {
+                                            Button(store.hasUnsavedAIKey ? L10n.t("放弃输入", "Discard Edit") : L10n.t("删除密钥", "Delete Key"), role: .destructive) {
+                                                if store.hasUnsavedAIKey { store.discardUnsavedAIKey() }
+                                                else { store.clearAIAPIKey() }
+                                                showAPIKey = false
+                                            }
+                                            Button(L10n.t("取消", "Cancel"), role: .cancel) {}
+                                        }
                                     }
                                 }
                             }
 
                             if let origin = store.aiConfig.credentialOrigin {
-                                Text(L10n.t("密钥仅用于 \(origin.account)。直接输入仅本次有效；保存后可在本机复用。",
-                                            "Key for \(origin.account) only. Typed keys are session-only until saved."))
-                                    .font(.callout).foregroundStyle(.secondary).textSelection(.enabled)
+                                keyStatus(origin)
                                 HStack {
                                     Button(L10n.t("保存到钥匙串", "Save to Keychain")) { store.saveAIKeyForEndpoint() }
-                                        .disabled(store.aiConfig.apiKey.isEmpty)
-                                    Button(L10n.t("读取此地址已存密钥", "Load Saved Key")) { store.loadAIKeyForEndpoint() }
+                                        .disabled(!store.hasUnsavedAIKey)
+                                    Button(L10n.t("从钥匙串读取…", "Load from Keychain…")) {
+                                        showAPIKey = false
+                                        store.loadAIKeyForEndpoint()
+                                    }
+                                    .help(L10n.t("仅在点按后访问本机钥匙串，系统可能要求授权。", "Access this Mac’s Keychain on demand. macOS may ask for permission."))
                                 }.controlSize(.small)
                             } else {
                                 Text(L10n.t("请先填写有效的服务地址（不含查询参数或片段）。", "Enter a valid server address without a query or fragment first."))
@@ -260,7 +276,7 @@ struct SettingsView: View {
                             } label: {
                                 HStack(spacing: 6) {
                                     if isTestingAI { ProgressView().controlSize(.small) }
-                                    Text(isTestingAI ? L10n.t("测试中...", "Testing...") : L10n.t("测试连接", "Test Connection"))
+                                    Text(testButtonTitle)
                                 }
                             }
                             .buttonStyle(.bordered)
@@ -684,12 +700,37 @@ struct SettingsView: View {
         }
     }
 
+    private var keyRemovalTitle: String {
+        if store.hasUnsavedAIKey {
+            return L10n.t("放弃本次输入？钥匙串中已保存的密钥会保留。", "Discard this edit? Saved keys will be kept.")
+        }
+        let server = store.aiConfig.credentialOrigin?.account ?? ""
+        return L10n.t("从本机钥匙串删除 \(server) 的密钥？", "Delete the key for \(server) from this Mac’s Keychain?")
+    }
+
+    private func keyStatus(_ origin: AIEndpointOrigin) -> some View {
+        let status = store.isAIKeySaved
+            ? L10n.t("已存入本机钥匙串", "Saved in this Mac’s Keychain")
+            : store.hasUnsavedAIKey
+                ? L10n.t("尚未保存，退出后会丢失", "Unsaved, will be lost on quit")
+                : L10n.t("启动时不读取钥匙串。手动读取可能需要授权。", "No Keychain access at launch. Loading a saved key may require authorization.")
+        return Text("\(origin.account) · \(status)")
+            .font(.callout).foregroundStyle(.secondary).textSelection(.enabled)
+    }
+
+    private var testButtonTitle: String {
+        if isTestingAI { return L10n.t("测试中…", "Testing…") }
+        return store.hasUnsavedAIKey ? L10n.t("测试并保存", "Test & Save") : L10n.t("测试连接", "Test Connection")
+    }
+
     private func runConnectionTest() async {
         isTestingAI = true
         aiTestResult = nil
         let tested = store.aiConfig
+        let saveOnSuccess = store.hasUnsavedAIKey
         let res = await WebGearRecognizer.shared.testAIConnection(config: tested)
         isTestingAI = false
+        if saveOnSuccess { store.saveTestedAIKey(tested, succeeded: res.ok) }
         aiTestResult = tested == store.aiConfig ? res : nil
     }
 

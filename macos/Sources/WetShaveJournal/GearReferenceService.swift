@@ -3,6 +3,7 @@ import Foundation
 /// Community data is only ever proposed for review. AI is an independent, opt-in path.
 enum MetadataLookup: Sendable {
     case catalog
+    case catalogThenAI
     case ai
 
     func lookup(_ targets: [GearMetadataTarget], config: AIConfig, recognizer: WebGearRecognizer = .shared,
@@ -10,6 +11,44 @@ enum MetadataLookup: Sendable {
                 progress: @escaping @Sendable (Int) async -> Void) async throws -> GearMetadataReview {
         switch self {
         case .catalog: return try await catalog.lookup(targets, progress: progress)
+        case .catalogThenAI:
+            // Keep this a review-only lookup. Catalog and AI results are never silently mixed into saved data.
+            var report = try await catalog.lookup(targets) { await progress($0 / 2) }
+            try Task.checkCancellation()
+            let answered = Dictionary(grouping: report.proposals, by: { $0.item.id })
+            let remaining = targets.compactMap { target -> GearMetadataTarget? in
+                var fields = Set((answered[target.item.id] ?? []).map(\.field))
+                // A proposed recipe has not been accepted yet. Don't spend a request on a different formula.
+                if fields.contains(.soapBase) { fields.formUnion([.soapFormula, .ingredients]) }
+                if fields.contains(.afterShaveType) { fields.insert(.alcohol) }
+                if report.ambiguousAftershaves.contains(target.item.id) {
+                    fields.formUnion([.afterShaveType, .alcohol])
+                }
+                return target.excluding(fields)
+            }
+            if !remaining.isEmpty {
+                let extra = try await recognizer.supplementGearMetadata(targets: remaining, config: config) { done in
+                    await progress((targets.count + done * targets.count / remaining.count) / 2)
+                }
+                try Task.checkCancellation()
+                report.usedAIFallback = true
+                for var proposal in extra.proposals {
+                    proposal.isAIFallback = true
+                    proposal.highConfidence = false
+                    report.proposals.append(proposal)
+                }
+                let failed = Set(report.failedProducts)
+                report.failedProducts += extra.failedProducts.filter { !failed.contains($0) }
+                report.searchWasUnavailable = extra.searchWasUnavailable
+                report.unavailableFields = extra.unavailableFields
+                report.stopReason = extra.stopReason
+                report.unusedFields -= Set(extra.proposals.filter { $0.field != .shavingStyle }.map(\.fieldID)).count
+                let found = Set(extra.proposals.map { $0.item.canonicalDisplayName })
+                report.noMatch.removeAll(where: found.contains)
+            } else {
+                await progress(targets.count)
+            }
+            return report
         case .ai:
             return try await recognizer.supplementGearMetadata(targets: targets, config: config, progress: progress)
         }
@@ -55,8 +94,9 @@ actor GearReferenceService {
                 progress: @Sendable (Int) async -> Void) async throws -> GearMetadataReview {
         var report = GearMetadataReview(isCatalog: true)
         guard !targets.isEmpty else { return report }
+        let productCatalogs = catalogs.filter { $0 != .scents }
         let sources = await withTaskGroup(of: (GearReferenceCatalog, GearReferenceCatalog.Index?).self) { group in
-            for source in catalogs {
+            for source in productCatalogs {
                 group.addTask { (source, try? await self.index(source)) }
             }
             var results = [GearReferenceCatalog: GearReferenceCatalog.Index]()
@@ -64,7 +104,7 @@ actor GearReferenceService {
             return results
         }
         try Task.checkCancellation()
-        var unavailable = Set(catalogs.filter { sources[$0] == nil })
+        var unavailable = Set(productCatalogs.filter { sources[$0] == nil })
         for (offset, target) in targets.enumerated() {
             try Task.checkCancellation()
             var matches: [ReferenceProduct] = []
@@ -88,8 +128,42 @@ actor GearReferenceService {
                     }
                 }
             }
-            let proposals = ReferenceProduct.review(matches, for: target)
-            if let warning = matches.lazy.compactMap({ $0.warning(for: target.item) }).first {
+            var proposals = ReferenceProduct.review(matches, for: target)
+            let answered = Set(proposals.map(\.field))
+            for var local in WebGearRecognizer.matchingSoapSuggestions(for: target) where !answered.contains(local.field) {
+                local.highConfidence = false
+                proposals.append(local)
+            }
+            // Request the separate scent index only if both product pages and an explicit local link left gaps.
+            let scentGaps = target.fields.intersection([.scentFamilies, .scentNotes]).subtracting(proposals.map(\.field))
+            if !scentGaps.isEmpty, catalogs.contains(.scents),
+               !unavailable.contains(.shaveIndex), !unavailable.contains(.scents) {
+                do {
+                    let scents = try await index(.scents)
+                    if let url = scents.links(for: target.item).first {
+                        let scent = try await product(url)
+                        let hasStyle = proposals.contains { $0.field == .shavingStyle }
+                        proposals += ReferenceProduct.review([scent], for: target).filter {
+                            scentGaps.contains($0.field) || ($0.field == .shavingStyle && !hasStyle)
+                        }
+                    }
+                } catch {
+                    try Task.checkCancellation()
+                    if (indexes[.scents]?.0 ?? .distantPast) <= Date() || (error as? URLError)?.code == .resourceUnavailable {
+                        unavailable.insert(.scents)
+                    } else {
+                        failed = true
+                    }
+                }
+            }
+            if target.item.category == .afterShave, ReferenceProduct.mixedForms(matches) {
+                report.ambiguousAftershaves.insert(target.item.id)
+                if let source = matches.first {
+                    let label = L10n.t("须后类型有差异，请确认水或乳后再查酒精", "Check splash or balm before looking up alcohol.")
+                    report.catalogWarnings.append(GearMetadataSource(url: source.url,
+                        excerpt: "\(target.item.canonicalDisplayName) · \(label)", contradicts: true))
+                }
+            } else if let warning = matches.lazy.compactMap({ $0.warning(for: target.item) }).first {
                 report.catalogWarnings.append(warning)
             }
             report.proposals += proposals
@@ -97,7 +171,7 @@ actor GearReferenceService {
             if matches.isEmpty && proposals.isEmpty && !failed && unavailable.isEmpty {
                 report.noMatch.append(target.item.canonicalDisplayName)
             }
-            report.unusedFields += target.fields.count - Set(proposals.map(\.field)).count
+            report.unusedFields += target.fields.subtracting(proposals.map(\.field)).subtracting([.shavingStyle]).count
             await progress(offset + 1)
         }
         report.unavailableCatalogs = catalogs.filter(unavailable.contains).map(\.rawValue)

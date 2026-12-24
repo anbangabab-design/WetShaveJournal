@@ -52,9 +52,6 @@ struct GearCardView: View {
         if item.category.supportsSample && item.isSample {
             result.append(CompactPill(id: "sample", text: L10n.t("小样", "Sample"), tint: ShaveTheme.slate))
         }
-        if item.category == .afterShave, item.linkedSoapKey != nil {
-            result.append(CompactPill(id: "matching-soap", text: L10n.t("同款套装", "Matching Set"), tint: nil))
-        }
         if item.category.supportsSample {
             if let family = item.productValues(.scentFamilies).first {
                 result.append(CompactPill(id: "family", text: GearProductField.scentFamilies.display(family), tint: nil))
@@ -63,12 +60,17 @@ struct GearCardView: View {
                 let label = GearProductField.scentFamilies.display(guess)
                 result.append(CompactPill(id: "estimate", text: label + L10n.t("·推测", " (est.)"), tint: ShaveTheme.amber))
             }
+            if let style = item.productValues(.shavingStyle).first {
+                result.append(CompactPill(id: "shavingStyle", text: GearProductField.shavingStyle.display(style), tint: nil))
+            }
+            if item.category == .afterShave, item.linkedSoapKey != nil {
+                result.append(CompactPill(id: "matching-soap", text: L10n.t("同款套装", "Matching Set"), tint: nil))
+            }
             if let base = item.soapBase {
                 result.append(CompactPill(id: "base", text: SoapBaseDisplay.shortName(base), tint: nil))
             }
-            let field: GearProductField = item.category == .soap ? .soapFormula : .alcohol
-            if let value = item.productValues(field).first {
-                result.append(CompactPill(id: field.rawValue, text: field.display(value), tint: nil))
+            if item.category == .soap, let value = item.productValues(.soapFormula).first {
+                result.append(CompactPill(id: "soapFormula", text: GearProductField.soapFormula.display(value), tint: nil))
             }
             return result
         }
@@ -77,6 +79,18 @@ struct GearCardView: View {
             result.append(CompactPill(id: "spec-\(idx)-\(tag)", text: tag, tint: nil))
         }
         return result
+    }
+
+    // Keep form and alcohol together even when the matching set and scent tags fill the row.
+    private var afterShaveSummary: String? {
+        guard item.category == .afterShave else { return nil }
+        let fields: [GearProductField] = [.afterShaveType, .alcohol]
+        let parts = fields.compactMap { field -> String? in
+            guard let value = item.productValues(field).first else { return nil }
+            if field == .alcohol, value == "含酒精" { return L10n.t(value, "Alcohol") }
+            return field.display(value)
+        }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
 
     private var fullHoverSummary: String {
@@ -98,9 +112,20 @@ struct GearCardView: View {
         var specParts: [String] = []
         if let ks = brushKnotSize { specParts.append(ks) }
         if item.category.supportsSample && item.isSample { specParts.append(L10n.t("小样", "Sample")) }
-        specParts.append(contentsOf: GearSpecFormatter.specTags(for: item))
+        if item.category == .soap {
+            // The full ingredients are listed below. Omit the abbreviated ingredient tag here.
+            for field in [GearProductField.soapFormula, .scentFamilies, .shavingStyle] {
+                specParts += item.productValues(field).map(field.display)
+            }
+            if let base = item.soapBase { specParts.append(base) }
+        } else {
+            specParts.append(contentsOf: GearSpecFormatter.specTags(for: item))
+        }
         if !specParts.isEmpty {
             lines.append(specParts.joined(separator: " · "))
+        }
+        if item.category == .afterShave, item.linkedSoapKey != nil {
+            lines.append(L10n.t("同款套装", "Matching Set"))
         }
 
         if let notes = item.scentNotes, !notes.isEmpty {
@@ -200,13 +225,15 @@ struct GearCardView: View {
 
     private var cardContents: some View {
         let pills = bottomPills
+        let afterShave = afterShaveSummary
+        let smallLogo = compact || (afterShave != nil && sizing.width < 176)
         let contentOpacity = ShaveTheme.gearCardContentOpacity(status: item.status)
         return VStack(alignment: .leading, spacing: 0) {
             // 顶部：左原形 Logo（38pt 高）+ 右使用次数角标与状态小圆点
             HStack(alignment: .top, spacing: 6) {
                 BrandAvatarView(
                     brand: item.brand,
-                    size: compact ? 30 : 38,
+                    size: smallLogo ? 30 : 38,
                     maxWidth: 68,
                     category: item.category,
                     alignment: .leading
@@ -246,10 +273,17 @@ struct GearCardView: View {
                 Text(store.catalogSnapshot.modelLabel(for: item))
                     .font(.system(size: compact ? 13 : 15.5, weight: .bold))
                     .foregroundStyle(.primary)
-                    .lineLimit(2, reservesSpace: true)
+                    .lineLimit(2, reservesSpace: afterShave == nil)
                     .truncationMode(.tail)
                     .multilineTextAlignment(.leading)
                     .fixedSize(horizontal: false, vertical: true)
+                if let afterShave {
+                    Text(afterShave)
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.78)
+                }
             }
 
             Spacer(minLength: 4)
@@ -273,7 +307,7 @@ struct GearCardView: View {
             }
         }
         .opacity(contentOpacity)
-        .padding(compact ? 9 : 10)
+        .padding(smallLogo ? 9 : 10)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .contentShape(Rectangle())
     }

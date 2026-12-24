@@ -20,9 +20,13 @@ struct GearMetadataReviewSheet: View {
             Text(L10n.t("补全器材资料", "Fill Gear Details"))
                 .font(.title2.bold())
 
-            if batchReport?.isCatalog ?? (method == .catalog) {
-                Text(L10n.t("WSDB · ShaveIndex  仅保存勾选的空白项。不同版本请核对包装。",
-                            "WSDB · ShaveIndex  Only checked, empty fields will be saved. Check the label for variations."))
+            if batchReport?.isCatalog ?? (method != .ai) {
+                let fallback = batchReport?.usedAIFallback ?? (method == .catalogThenAI)
+                Text(fallback
+                     ? L10n.t("资料库优先，缺项再用 AI。核对版本后，仅保存勾选的空白项。",
+                              "Catalogs first, AI for gaps. Check versions. Only checked blanks are saved.")
+                     : L10n.t("WSDB · ShaveIndex  仅保存勾选的空白项。不同版本请核对包装。",
+                              "WSDB · ShaveIndex  Only checked, empty fields will be saved. Check the label for variations."))
                     .font(.callout).foregroundStyle(.secondary)
             } else if batchReport != nil {
                 DisclosureGroup(L10n.t("自动写入 \(review.applied) 项 · 跳过 \(review.skipped) 项", "Applied \(review.applied) · Skipped \(review.skipped)")) {
@@ -55,8 +59,8 @@ struct GearMetadataReviewSheet: View {
                         .foregroundStyle(.secondary)
                 }
                 if !review.catalogWarnings.isEmpty {
-                    DisclosureGroup(L10n.t("\(review.catalogWarnings.count) 件与现有记录不同，保留原值",
-                                           "\(review.catalogWarnings.count) items differ. Saved values are preserved.")) {
+                    DisclosureGroup(L10n.t("\(review.catalogWarnings.count) 件资料或版本有差异，保留原值",
+                                           "\(review.catalogWarnings.count) items or versions differ. Saved values are preserved.")) {
                         ScrollView {
                             VStack(alignment: .leading, spacing: 5) {
                                 ForEach(review.catalogWarnings.indices, id: \.self) { index in
@@ -167,6 +171,9 @@ struct GearMetadataReviewSheet: View {
                                 Text("\(proposal.item.canonicalDisplayName) · \(proposal.field.label)")
                                     .fontWeight(.semibold)
                                 Text(proposal.field.productField?.display(proposal.value) ?? proposal.value)
+                                if proposal.isAIFallback {
+                                    Text(L10n.t("AI 联网补充", "AI web search")).foregroundStyle(.secondary)
+                                }
                                 if let hint = proposal.versionHint {
                                     Text(hint).foregroundStyle(ShaveTheme.amber)
                                 }

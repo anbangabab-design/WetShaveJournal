@@ -38,7 +38,7 @@ final class MetadataBatch: ObservableObject {
                 guard let store, store.dataDirectoryURL == directory else { return }
                 if result.isCatalog {
                     report = result
-                    store.showToast(L10n.t("资料库返回 \(result.proposals.count) 项建议，点「补全报告」核对",
+                    store.showToast(L10n.t("找到 \(result.proposals.count) 项建议，点「补全报告」核对",
                                            "Found \(result.proposals.count) suggestions. Open the report to review."))
                     return
                 }
@@ -79,13 +79,17 @@ struct MetadataLookupMenu: View {
     var body: some View {
         Menu {
             Button(L10n.t("查询资料库，核对后保存", "Search catalogs and review")) { start(.catalog) }
+            Button(L10n.t("先查资料库，缺项再用 AI，核对后保存", "Search catalogs, then AI for gaps and review")) {
+                start(.catalogThenAI)
+            }
             Button(batch ? L10n.t("AI 联网补全，自动保存高可信项", "AI search and auto-save trusted fields")
                          : L10n.t("AI 联网补全", "Fill with AI web search")) { start(.ai) }
         } label: {
             Label(L10n.t("补全缺失属性", "Fill Missing Attributes"), systemImage: "text.badge.plus")
         }
         .fixedSize()
-        .help(L10n.t("资料库使用 WSDB 和 ShaveIndex，不消耗 AI 额度", "WSDB and ShaveIndex lookups use no AI credits."))
+        .help(L10n.t("仅查资料库不消耗 AI 额度。选择 AI 联网查询可能产生费用。",
+                     "Catalog-only lookups use no AI credits. AI web search may incur charges."))
     }
 }
 
@@ -137,9 +141,17 @@ extension GearMetadataReview {
         let bases = Dictionary(
             uniqueKeysWithValues: outcome.written
                 .filter { $0.field == .soapBase }.map { ($0.item.id, $0.value) })
+        let forms = Dictionary(
+            uniqueKeysWithValues: outcome.written
+                .filter { $0.field == .afterShaveType }.map { ($0.item.id, $0.value) })
         for index in proposals.indices {
             if let base = bases[proposals[index].item.id] {
                 proposals[index].item.soapBase = base
+            }
+            if let form = forms[proposals[index].item.id] {
+                var attributes = proposals[index].item.productAttributes ?? [:]
+                attributes[GearProductField.afterShaveType.rawValue] = [form]
+                proposals[index].item.productAttributes = attributes
             }
         }
     }

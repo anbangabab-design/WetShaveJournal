@@ -350,6 +350,152 @@ final class AIServiceTests: XCTestCase {
     }
 
     @MainActor
+    func testStartupAndSwitchUseNoKeychainUntilExplicitLoad() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let suite = "wsj.test.quiet.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer {
+            try? FileManager.default.removeItem(at: directory)
+            defaults.removePersistentDomain(forName: suite)
+        }
+        var reads: [AIEndpointOrigin] = []
+        let vault = AIKeyVault(read: { origin in
+            reads.append(origin)
+            return "dummy-saved"
+        }, save: { _, _ in XCTFail("No writes") }, remove: { _ in XCTFail("No deletes") })
+        let config = AIConfig.load(defaults: defaults, hasLegacyCredential: false)
+        XCTAssertTrue(config.config.apiKey.isEmpty)
+        XCTAssertNil(config.warning)
+        let store = JournalStore(dataDirectoryURL: directory, photoCacheDirectoryURL: directory.appendingPathComponent("cache"),
+                                 loadUserPreferences: false, aiKeyVault: vault)
+        store.selectAIProvider(.openai)
+        store.restoreSessionAIKey()
+        XCTAssertTrue(store.canQuitForUpdate)
+        XCTAssertTrue(reads.isEmpty)
+        let origin = try XCTUnwrap(store.aiConfig.credentialOrigin)
+        store.loadAIKeyForEndpoint()
+        XCTAssertEqual(reads, [origin])
+        XCTAssertEqual(store.aiConfig.apiKey, "dummy-saved")
+        store.selectAIProvider(.deepseek)
+        XCTAssertTrue(store.aiConfig.apiKey.isEmpty)
+        store.selectAIProvider(.openai)
+        XCTAssertTrue(store.isAIKeySaved)
+        XCTAssertEqual(store.aiConfig.apiKey, "dummy-saved")
+        XCTAssertEqual(reads, [origin])
+    }
+
+    @MainActor
+    func testSavedKeySurvivesReopeningWithoutPuttingItInPreferences() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let suite = "wsj.test.retention.\(UUID().uuidString)"
+        let preferences = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer {
+            try? FileManager.default.removeItem(at: directory)
+            preferences.removePersistentDomain(forName: suite)
+        }
+        var items: [AIEndpointOrigin: String] = [:]
+        var writes = 0
+        let vault = AIKeyVault(read: { items[$0] }, save: { value, origin in
+            writes += 1
+            items[origin] = value
+        }, remove: { _ in XCTFail("Must not delete on update") })
+        let store = JournalStore(dataDirectoryURL: directory, photoCacheDirectoryURL: directory.appendingPathComponent("cache"),
+                                 loadUserPreferences: false, aiKeyVault: vault)
+        store.setAIBaseURL("https://retention.example/v1")
+        store.aiConfig.apiKey = "dummy-typed"
+        XCTAssertTrue(store.hasUnsavedAIKey)
+        XCTAssertFalse(store.canQuitForUpdate)
+        XCTAssertEqual(writes, 0)
+        let tested = store.aiConfig
+        store.saveTestedAIKey(tested, succeeded: false)
+        XCTAssertEqual(writes, 0)
+        store.saveTestedAIKey(tested, succeeded: true)
+        XCTAssertTrue(store.isAIKeySaved)
+        XCTAssertTrue(store.canQuitForUpdate)
+        store.saveTestedAIKey(tested, succeeded: true)
+        XCTAssertEqual(writes, 1)
+        store.aiConfig.model = "changed"
+        store.setAIBaseURL("https://RETENTION.EXAMPLE:443/v2")
+        XCTAssertTrue(store.isAIKeySaved)
+        store.aiConfig.saveNonSensitiveToUserDefaults(defaults: preferences)
+        let storedSettings = try XCTUnwrap(preferences.persistentDomain(forName: suite))
+        XCTAssertFalse(storedSettings.values.contains { $0 as? String == "dummy-typed" })
+        let reopened = AIConfig.load(defaults: preferences, hasLegacyCredential: false)
+        XCTAssertNil(reopened.warning)
+        XCTAssertTrue(reopened.config.apiKey.isEmpty)
+        let next = JournalStore(dataDirectoryURL: directory, photoCacheDirectoryURL: directory.appendingPathComponent("cache"),
+                                loadUserPreferences: false, aiKeyVault: vault)
+        next.aiConfig = reopened.config
+        next.restoreSessionAIKey()
+        XCTAssertTrue(next.aiConfig.apiKey.isEmpty)
+        next.loadAIKeyForEndpoint()
+        XCTAssertEqual(next.aiConfig.apiKey, "dummy-typed")
+        XCTAssertEqual(writes, 1)
+    }
+
+    @MainActor
+    func testReadFailureMissingItemAndSaveFailureKeepCurrentInput() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        var deny = true
+        var saved: String? = nil
+        let vault = AIKeyVault(read: { _ in
+            if deny { throw KeychainStoreError.osStatus(-128) }
+            return saved
+        }, save: { _, _ in throw KeychainStoreError.osStatus(-25293) },
+                               remove: { _ in XCTFail("A failed save or a discarded edit must not delete anything") })
+        let store = JournalStore(dataDirectoryURL: directory, photoCacheDirectoryURL: directory.appendingPathComponent("cache"),
+                                 loadUserPreferences: false, aiKeyVault: vault)
+        store.aiConfig.apiKey = "dummy-session"
+        store.loadAIKeyForEndpoint()
+        XCTAssertEqual(store.aiConfig.apiKey, "dummy-session")
+        XCTAssertNotNil(store.keychainWarningMessage)
+        deny = false
+        store.loadAIKeyForEndpoint()
+        XCTAssertEqual(store.aiConfig.apiKey, "dummy-session")
+        saved = "dummy-prior"
+        store.restoreSessionAIKey()
+        XCTAssertEqual(store.aiConfig.apiKey, "dummy-session", "Submitting the URL should not overwrite a draft")
+        XCTAssertFalse(store.saveAIKeyForEndpoint())
+        XCTAssertFalse(store.canQuitForUpdate)
+        XCTAssertTrue(store.hasUnsavedAIKey)
+        XCTAssertEqual(store.aiConfig.apiKey, "dummy-session")
+        store.discardUnsavedAIKey()
+        XCTAssertTrue(store.aiConfig.apiKey.isEmpty)
+        store.loadAIKeyForEndpoint()
+        XCTAssertEqual(store.aiConfig.apiKey, "dummy-prior")
+        XCTAssertTrue(store.isAIKeySaved)
+        XCTAssertNil(store.keychainWarningMessage)
+        deny = true
+        store.loadAIKeyForEndpoint()
+        XCTAssertEqual(store.aiConfig.apiKey, "dummy-prior")
+        XCTAssertNotNil(store.keychainWarningMessage)
+        XCTAssertTrue(store.canQuitForUpdate)
+    }
+
+    @MainActor
+    func testLateConnectionResultCannotSaveAnotherKeyOrAnotherServer() {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let vault = AIKeyVault(read: { _ in nil }, save: { _, _ in XCTFail("Stale result") },
+                               remove: { _ in XCTFail("No saved items to delete") })
+        let store = JournalStore(dataDirectoryURL: directory, photoCacheDirectoryURL: directory.appendingPathComponent("cache"),
+                                 loadUserPreferences: false, aiKeyVault: vault)
+        store.aiConfig.apiKey = "dummy-first"
+        let tested = store.aiConfig
+        store.aiConfig.apiKey = "dummy-second"
+        store.saveTestedAIKey(tested, succeeded: true)
+        XCTAssertEqual(store.aiConfig.apiKey, "dummy-second")
+        store.setAIBaseURL("https://another-server.example")
+        XCTAssertTrue(store.aiConfig.apiKey.isEmpty)
+        store.aiConfig.apiKey = "dummy-first"
+        store.saveTestedAIKey(tested, succeeded: true)
+        XCTAssertTrue(store.hasUnsavedAIKey)
+        store.clearAIAPIKey()
+        XCTAssertTrue(store.hasUnsavedAIKey)
+    }
+
+    @MainActor
     func testSettingsStoreExplicitSaveLoadAndDeleteStayOnSelectedOrigin() throws {
         let tmp = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: tmp) }
@@ -369,10 +515,10 @@ final class AIServiceTests: XCTestCase {
         store.selectAIProvider(.deepseek)
         XCTAssertEqual(store.aiConfig.apiKey, "dummy-a")
         store.selectAIProvider(.custom); XCTAssertTrue(store.aiConfig.apiKey.isEmpty)
-        store.setAIBaseURL("https://API.OPENAI.COM:443/other"); store.loadAIKeyForEndpoint()
+        store.setAIBaseURL("https://API.OPENAI.COM:443/other"); store.restoreSessionAIKey()
         XCTAssertEqual(store.aiConfig.apiKey, "dummy-b")
         store.clearAIAPIKey(); XCTAssertEqual(items, [first: "dummy-a"])
-        store.setAIBaseURL("https://api.deepseek.com/v1"); store.loadAIKeyForEndpoint()
+        store.setAIBaseURL("https://api.deepseek.com/v1"); store.restoreSessionAIKey()
         XCTAssertEqual(store.aiConfig.apiKey, "dummy-a")
     }
 

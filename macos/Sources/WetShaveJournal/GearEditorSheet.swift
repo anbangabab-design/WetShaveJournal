@@ -679,8 +679,12 @@ struct GearEditorSheet: View {
         let fields = GearMetadataField.allCases.filter { field in
             switch field {
             case .soapBase: !editedSoapBase
+            case .alcohol: !editedProductFields.contains(.alcohol) && !editedProductFields.contains(.afterShaveType)
+            case .soapFormula, .ingredients:
+                !editedSoapBase && !editedProductFields.contains(.ingredients) && !editedProductFields.contains(.soapFormula)
             case .scentNotes: !editedScentNotes && linkIsSaved
-            case .scentFamilies: !editedProductFields.contains(.scentFamilies) && linkIsSaved
+            case .scentFamilies, .shavingStyle:
+                !editedProductFields.contains(.scentFamilies) && !editedProductFields.contains(.shavingStyle) && linkIsSaved
             default: field.productField.map { !editedProductFields.contains($0) } ?? false
             }
         }
@@ -692,10 +696,13 @@ struct GearEditorSheet: View {
         switch category {
         case .soap:
             productPicker(.soapFormula)
+                .help(L10n.t("含动物油脂（包括羊毛脂）归荤皂。蜂蜡、蜂蜜、奶和蚕丝不单独判荤。",
+                             "Animal fat, including lanolin, counts. Beeswax, honey, milk and silk alone do not."))
             TextField(L10n.t("皂基", "Soap Base"), text: Binding(
                 get: { soapBase }, set: { soapBase = $0; editedSoapBase = true }
             ))
         case .afterShave:
+            productPicker(.afterShaveType)
             productPicker(.alcohol)
         case .bowl:
             productPicker(.bowlType)
@@ -705,7 +712,12 @@ struct GearEditorSheet: View {
             EmptyView()
         }
         if category.supportsSample {
-            scentFamilyPicker
+            HStack(spacing: 16) {
+                scentFamilyPicker
+                productPicker(.shavingStyle)
+                    .disabled(productAttributes["scentFamilies"] == ["无香"])
+                    .help(L10n.t("理发店、月桂朗姆和古龙是可选的湿剃风格。", "Optional traditional shaving style."))
+            }
             TextField(L10n.t("具体香调", "Detailed Scent Notes"), text: Binding(
                 get: { scentNotes }, set: { scentNotes = $0; editedScentNotes = true }
             ), axis: .vertical)
@@ -715,6 +727,11 @@ struct GearEditorSheet: View {
             TextField(L10n.t("特色成分（用顿号分隔）", "Key ingredients (comma-separated)"), text: Binding(
                 get: { ingredientText }, set: { ingredientText = $0; editedProductFields.insert(.ingredients) }
             ))
+            if let suggestedFormula {
+                Text(L10n.t("按所填成分预选了\(suggestedFormula)，可在荤 / 素中修改。",
+                            "Selected \(GearProductField.soapFormula.display(suggestedFormula)) from the ingredients. You can change it above."))
+                    .font(.caption).foregroundStyle(.secondary)
+            }
         }
         if category == .afterShave {
             linkedSoapControls
@@ -732,11 +749,21 @@ struct GearEditorSheet: View {
     private func setProductValues(_ values: [String], for field: GearProductField) {
         productAttributes[field.rawValue] = field.normalized(values)
         editedProductFields.insert(field)
+        if field == .scentFamilies && values.contains("无香") {
+            if productAttributes["shavingStyle"] != [] { productAttributes.removeValue(forKey: "shavingStyle") }
+            editedProductFields.insert(.shavingStyle)
+        }
+    }
+
+    private var suggestedFormula: String? {
+        guard category == .soap, editedProductFields.contains(.ingredients),
+              productAttributes[GearProductField.soapFormula.rawValue] == nil else { return nil }
+        return SoapFatRule.classify(ingredientText)
     }
 
     private func productPicker(_ field: GearProductField) -> some View {
         Picker(field.label, selection: Binding(
-            get: { productAttributes[field.rawValue]?.first ?? "" },
+            get: { productAttributes[field.rawValue]?.first ?? (field == .soapFormula ? suggestedFormula : nil) ?? "" },
             set: { setProductValues($0.isEmpty ? [] : [$0], for: field) }
         )) {
             Text(L10n.t("未设置", "Unspecified")).tag("")
@@ -746,31 +773,22 @@ struct GearEditorSheet: View {
 
     private var scentFamilyPicker: some View {
         let field = GearProductField.scentFamilies
-        let selected = productAttributes[field.rawValue] ?? []
-        return HStack {
-            Text(field.label).foregroundStyle(.secondary)
-            Menu {
-                ForEach(field.options, id: \.self) { option in
-                    Toggle(field.display(option), isOn: Binding(
-                        get: { (productAttributes[field.rawValue] ?? []).contains(option) },
-                        set: { enabled in
-                            var values = productAttributes[field.rawValue] ?? []
-                            if enabled {
-                                if option == "无香" { values.removeAll() }
-                                else { values.removeAll { $0 == "无香" } }
-                                values.append(option)
-                            } else {
-                                values.removeAll { $0 == option }
-                            }
-                            setProductValues(values, for: field)
-                        }
-                    ))
-                    .disabled(selected.count >= 2 && !selected.contains(option) && option != "无香")
+        return Picker(field.label, selection: Binding(
+            get: { productAttributes[field.rawValue]?.first ?? "" },
+            set: { setProductValues($0.isEmpty ? [] : [$0], for: field) }
+        )) {
+            Text(L10n.t("未分类", "Unclassified")).tag("")
+            ForEach(ScentTaxonomy.groups) { group in
+                Section(group.label) {
+                    ForEach(group.choices.map(\.0), id: \.self) { option in
+                        Text(field.display(option)).tag(option)
+                    }
                 }
-            } label: {
-                Text(selected.isEmpty ? L10n.t("选择 1–2 项", "Choose 1–2") : selected.map(field.display).joined(separator: " · "))
             }
+            Divider()
+            Text(field.display("无香")).tag("无香")
         }
+        .help(L10n.t("只选最突出的香调。其他气味保留在具体香调中。", "Pick one main scent. Keep individual notes below."))
     }
 
     private var linkedSoap: GearItem? {
@@ -815,13 +833,22 @@ struct GearEditorSheet: View {
                 .frame(width: 300)
             }
             if let soap = linkedSoap {
-                Button(L10n.t("沿用同款皂香型/香调", "Copy Scent from Matching Soap")) {
-                    setProductValues(soap.productValues(.scentFamilies), for: .scentFamilies)
-                    scentNotes = soap.scentNotes ?? ""
-                    editedScentNotes = true
+                if let live = liveMetadataItem, !GearMetadataTarget.canReuseScent(from: soap, for: live) {
+                    Text(L10n.t("名称不一致，补全时不会自动沿用", "Names differ. No automatic scent copy."))
+                        .font(.caption).foregroundStyle(ShaveTheme.amber)
+                }
+                Button(L10n.t("沿用同款皂香调与风格", "Copy Scent & Style from Matching Soap")) {
+                    let families = soap.productValues(.scentFamilies)
+                    if !families.isEmpty { setProductValues(families, for: .scentFamilies) }
+                    let style = soap.productValues(.shavingStyle)
+                    if !style.isEmpty { setProductValues(style, for: .shavingStyle) }
+                    if let notes = GearMetadataField.trimmed(soap.scentNotes) {
+                        scentNotes = notes
+                        editedScentNotes = true
+                    }
                 }
                 .controlSize(.small)
-                .disabled(soap.productValues(.scentFamilies).isEmpty && soap.scentNotes == nil)
+                .disabled(soap.productValues(.scentFamilies).isEmpty && soap.productValues(.shavingStyle).isEmpty && soap.scentNotes == nil)
             }
         }
     }
@@ -947,6 +974,7 @@ struct GearEditorSheet: View {
         var attributes = productAttributes
         if category == .soap && (editedProductFields.contains(.ingredients) || !ingredientText.isEmpty) {
             attributes[GearProductField.ingredients.rawValue] = GearProductField.ingredientList(ingredientText)
+            if let suggestedFormula { attributes[GearProductField.soapFormula.rawValue] = [suggestedFormula] }
         }
         let rawOverride = GearOverride(
             brand: cleanBrand,

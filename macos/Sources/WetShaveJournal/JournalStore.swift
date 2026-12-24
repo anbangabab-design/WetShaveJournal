@@ -34,14 +34,22 @@ final class JournalStore: ObservableObject {
     private var isBootstrappingAIConfig = false
     private let persistPreferences: Bool
     private let aiKeyVault: AIKeyVault?
+    // Only keys explicitly saved or retrieved during this run. Never cache drafts.
+    private var sessionKeys: [AIEndpointOrigin: String] = [:]
 
     @Published var aiConfig = AIConfig() {
         didSet {
+            if oldValue.credentialOrigin != aiConfig.credentialOrigin || oldValue.apiKey != aiConfig.apiKey {
+                isAIKeySaved = false
+                keychainWarningMessage = nil
+            }
             guard !isBootstrappingAIConfig, persistPreferences else { return }
-            // Editing a key is session-only. Saving to Keychain requires the explicit per-origin button.
+            // Never persist partial edits or put credentials in defaults.
             aiConfig.saveNonSensitiveToUserDefaults()
         }
     }
+    @Published private(set) var isAIKeySaved = false
+    var hasUnsavedAIKey: Bool { !aiConfig.apiKey.isEmpty && !isAIKeySaved }
     @Published var keychainWarningMessage: String?
     @Published private(set) var hasLegacyAICredentials = false
     /// 解码失败只读保护
@@ -63,7 +71,7 @@ final class JournalStore: ObservableObject {
     @Published var lastCloudSyncResult: CloudSyncResult? = nil
 
     var canQuitForUpdate: Bool {
-        !isSyncing && !isCloudSyncing && !hasPendingCloudSync && !isRecognizingBatch
+        !hasUnsavedAIKey && !isSyncing && !isCloudSyncing && !hasPendingCloudSync && !isRecognizingBatch
     }
 
     private var hasPerformedStartupCloudSync: Bool = false
@@ -96,7 +104,6 @@ final class JournalStore: ObservableObject {
         self.persistPreferences = loadUserPreferences
         self.aiKeyVault = aiKeyVault ?? (loadUserPreferences ? .loginKeychain : nil)
 
-        var migrationWarning: String? = nil
         if loadUserPreferences {
             if let saved = UserDefaults.standard.string(forKey: "WetShaveJournal.AppearanceMode"),
                let mode = AppearanceMode(rawValue: saved) {
@@ -112,11 +119,9 @@ final class JournalStore: ObservableObject {
 
             isBootstrappingAIConfig = true
             self.hasLegacyAICredentials = LegacyAICredentials.exist()
-            let migrated = AIConfig.load(defaults: .standard, hasLegacyCredential: hasLegacyAICredentials,
-                                         read: { try self.aiKeyVault?.read($0) })
-            self.aiConfig = migrated.config
-            self.keychainWarningMessage = migrated.warning
-            migrationWarning = migrated.warning
+            let preferences = AIConfig.load(defaults: .standard, hasLegacyCredential: hasLegacyAICredentials)
+            self.aiConfig = preferences.config
+            self.keychainWarningMessage = preferences.warning
             isBootstrappingAIConfig = false
 
             self.cloudSyncDirectoryPath = UserDefaults.standard.string(forKey: Self.cloudSyncDirDefaultsKey)?
@@ -135,9 +140,6 @@ final class JournalStore: ObservableObject {
         }
 
         load()
-        if let warning = migrationWarning, !isReadOnlyProtected {
-            showToast(warning, isLoading: false)
-        }
     }
 
     deinit {
@@ -191,41 +193,71 @@ final class JournalStore: ObservableObject {
         var next = aiConfig
         next.select(provider)
         aiConfig = next
-        loadAIKeyForEndpoint()
+        restoreSessionAIKey()
     }
 
     func setAIBaseURL(_ value: String) {
-        let previous = aiConfig.credentialOrigin
         aiConfig.baseURL = value
-        if previous != aiConfig.credentialOrigin { keychainWarningMessage = nil }
     }
 
+    func restoreSessionAIKey() {
+        guard aiConfig.apiKey.isEmpty, let origin = aiConfig.credentialOrigin,
+              let key = sessionKeys[origin] else { return }
+        aiConfig.apiKey = key
+        isAIKeySaved = true
+    }
+
+    /// Called only by the explicit Keychain button. Never on launch, update, or URL edit.
     func loadAIKeyForEndpoint() {
-        keychainWarningMessage = nil
         guard let origin = aiConfig.credentialOrigin, let vault = aiKeyVault else { return }
-        do { aiConfig.apiKey = try vault.read(origin) ?? "" }
-        catch {
-            aiConfig.apiKey = ""
-            keychainWarningMessage = error.localizedDescription
+        do {
+            guard let key = try vault.read(origin), !key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                sessionKeys[origin] = nil
+                isAIKeySaved = false
+                keychainWarningMessage = L10n.t("此地址还没有已保存的密钥。", "No saved key for this server.")
+                return
+            }
+            aiConfig.apiKey = key
+            sessionKeys[origin] = aiConfig.apiKey
+            isAIKeySaved = true
+            keychainWarningMessage = nil
+        } catch {
+            keychainWarningMessage = L10n.t("未读取密钥，原有内容已保留。", "Key not loaded. Existing data kept.")
         }
     }
 
-    func saveAIKeyForEndpoint() {
-        guard let origin = aiConfig.credentialOrigin, let vault = aiKeyVault, !aiConfig.apiKey.isEmpty else { return }
+    @discardableResult
+    func saveAIKeyForEndpoint() -> Bool {
+        guard let origin = aiConfig.credentialOrigin, let vault = aiKeyVault, !aiConfig.apiKey.isEmpty else { return false }
         do {
             try vault.save(aiConfig.apiKey, origin)
+            sessionKeys[origin] = aiConfig.apiKey
+            isAIKeySaved = true
             keychainWarningMessage = nil
             showToast(L10n.t("已存入钥匙串：\(origin.account)", "Saved in Keychain for \(origin.account)"), isLoading: false)
+            return true
         } catch {
             keychainWarningMessage = L10n.t("仅本次会话可用。\(error.localizedDescription)",
                                            "Session only. \(error.localizedDescription)")
+            return false
         }
     }
 
+    func saveTestedAIKey(_ tested: AIConfig, succeeded: Bool) {
+        guard succeeded, hasUnsavedAIKey, tested == aiConfig else { return }
+        saveAIKeyForEndpoint()
+    }
+
+    func discardUnsavedAIKey() {
+        guard hasUnsavedAIKey else { return }
+        aiConfig.apiKey = ""
+    }
+
     func clearAIAPIKey() {
-        guard let origin = aiConfig.credentialOrigin else { return }
+        guard isAIKeySaved, let origin = aiConfig.credentialOrigin, let vault = aiKeyVault else { return }
         do {
-            try aiKeyVault?.remove(origin)
+            try vault.remove(origin)
+            sessionKeys[origin] = nil
             aiConfig.apiKey = ""
             keychainWarningMessage = nil
             showToast(L10n.t("已清除该服务的密钥", "Removed the key for this server"), isLoading: false)
