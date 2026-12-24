@@ -2,14 +2,14 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
-VERSION="1.5.3.3"
+VERSION="1.5.3.4"
 if [[ "$VERSION" =~ ^([0-9]+\.[0-9]+\.[0-9]+)(\.[0-9]+)?$ ]]; then
   BUNDLE_SHORT_VERSION="${BASH_REMATCH[1]}"
 else
   printf 'Invalid app release version: %s\n' "$VERSION" >&2
   exit 64
 fi
-BUILD_NUM="44"
+BUILD_NUM="45"
 APP_NAME="WetShaveJournal"
 ARCH_TAG="arm64"
 SYS_APP="/Applications/${APP_NAME}.app"

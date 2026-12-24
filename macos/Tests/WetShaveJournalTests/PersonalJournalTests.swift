@@ -44,7 +44,66 @@ final class PersonalJournalTests: XCTestCase {
         db.overrides["剃须刀|steel"] = second
         let multiple = GearCatalogService.buildSnapshot(from: db, revision: 2)
         XCTAssertEqual(multiple.modelLabel(for: item), "One · Ti")
+        XCTAssertEqual(multiple.modelLabel(for: item, showingSpecs: true), "One")
+        XCTAssertEqual(multiple.librarySpecTags(for: item).first, "Ti")
         XCTAssertEqual(db.overrides["剃须刀|ti"]?.name, "One")
+    }
+
+    func testBrandLineRequiresDistinctText() {
+        XCTAssertNil(GearCardText.brandLabel(brand: "Fizz", model: "Fizz"))
+        XCTAssertNil(GearCardText.brandLabel(brand: "Mongoose", model: "mongoose II"))
+        XCTAssertEqual(GearCardText.brandLabel(brand: "Shavemac", model: "2-Band Silvertip"), "Shavemac")
+        XCTAssertEqual(GearCardText.brandLabel(brand: "AC", model: "Acqua"), "AC")
+    }
+
+    func testBrushCardShowsHandleSizeShapeAndGradeOnce() throws {
+        let brush = GearOverride(
+            brand: "Shavemac", name: "Shavemac 2-Band Silvertip", model: "2-Band Silvertip",
+            handleBrand: "Rudy Vey", brushMaterial: .badger, badgerTreatment: .gelTip,
+            badgerBand: .twoBand, knotSize: "22mm", knotShape: .bulb)
+        var other = brush
+        other.handleBrand = "Another"
+        other.knotSize = "26mm"
+        other.knotShape = .fan
+        let db = JournalDatabase(overrides: ["剃须刷|rv": brush, "剃须刷|other": other])
+        let catalog = GearCatalogService.buildSnapshot(from: db, revision: 1)
+        let brushes = catalog.items(for: .brush)
+        XCTAssertEqual(brushes.count, 2)
+        let item = try XCTUnwrap(brushes.first { $0.knotSize == "22mm" })
+        XCTAssertEqual(catalog.modelLabel(for: item, showingSpecs: true), "2-Band Silvertip")
+        XCTAssertEqual(catalog.modelLabel(for: item), "2-Band Silvertip · 22mm · Rudy Vey · Bulb")
+        XCTAssertEqual(item.handleBrand, "Rudy Vey")
+        let tags = [BrushMaterial.badger.displayName, BadgerTreatment.gelTip.displayName, "Bulb"]
+        XCTAssertEqual(GearSpecFormatter.specTags(category: .brush, override: brush, onCard: true), tags)
+        XCTAssertEqual(GearSpecFormatter.specTags(for: item, onCard: true), tags)
+        XCTAssertEqual(catalog.librarySpecTags(for: item).first, "Bulb")
+        XCTAssertTrue(GearSpecFormatter.specTags(for: item).contains(BadgerBand.twoBand.displayName))
+        XCTAssertEqual(db.overrides["剃须刷|rv"], brush)
+    }
+
+    func testBrushBandOnlyHiddenForMatchingGrade() {
+        for model in ["2-Band Silvertip", "QUAD 2band", "Two‑Band", "二段獾毛"] {
+            XCTAssertTrue(BadgerBand.twoBand.isNamed(in: model), model)
+        }
+        XCTAssertTrue(BadgerBand.threeBand.isNamed(in: "3 Band D01"))
+        for model in ["D02", "12-band", "2 Bandit", "3-Band Silvertip", "二选脊背毛"] {
+            XCTAssertFalse(BadgerBand.twoBand.isNamed(in: model), model)
+        }
+        let brush = GearOverride(brand: "Example", name: "Kuenlun", brushMaterial: .badger, badgerBand: .twoBand)
+        XCTAssertTrue(GearSpecFormatter.specTags(category: .brush, override: brush, onCard: true)
+            .contains(BadgerBand.twoBand.displayName))
+    }
+
+    func testSampleCardKeepsDifferentBaseAndShowsSampleOnlyInBadge() throws {
+        let sample = GearOverride(brand: "Test", name: "Sea", soapBase: "V1", isSample: true)
+        let full = GearOverride(brand: "Test", name: "Sea", soapBase: "V2")
+        let db = JournalDatabase(overrides: ["剃须皂|sample": sample, "剃须皂|full": full])
+        let catalog = GearCatalogService.buildSnapshot(from: db, revision: 1)
+        let item = try XCTUnwrap(catalog.items(for: .soap).first { $0.isSample })
+        XCTAssertEqual(catalog.modelLabel(for: item, showingSpecs: true), "Sea · V1")
+        let sampleName = L10n.t("小样", "Sample")
+        XCTAssertTrue(catalog.modelLabel(for: item).contains(sampleName))
+        XCTAssertEqual(GearSpecFormatter.specTags(category: .soap, override: sample, includeSampleTag: true, onCard: true), [sampleName])
     }
 
     func testMonthlyComparisonAcrossYearAndLifetimeFrequency() throws {

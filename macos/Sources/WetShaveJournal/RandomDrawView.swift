@@ -1022,13 +1022,18 @@ private struct DrawSlotCard: View {
                     BrandAvatarView(brand: item.brand, size: 38, maxWidth: 60, category: category, alignment: .leading)
                     VStack(alignment: .leading, spacing: 4) {
                         HStack(spacing: 6) {
-                            Text(L10n.brandDisplay(item.brand))
-                                .font(.system(size: 13.5, weight: .semibold))
-                                .foregroundStyle(.secondary)
+                            let brand = GearCardText.brandLabel(brand: item.brand, model: item.model)
+                            if let brand {
+                                Text(brand)
+                                    .font(.system(size: 13.5, weight: .semibold))
+                                    .foregroundStyle(.secondary)
+                            }
                             if category == .brush, let hb = item.handleBrand, !hb.isEmpty {
-                                Text("×")
-                                    .font(.system(size: 12))
-                                    .foregroundStyle(.tertiary)
+                                if brand != nil {
+                                    Text("×")
+                                        .font(.system(size: 12))
+                                        .foregroundStyle(.tertiary)
+                                }
                                 Text(L10n.handleTag(hb))
                                     .font(.system(size: 13, weight: .semibold))
                                     .foregroundStyle(.primary.opacity(0.8))
@@ -1056,7 +1061,7 @@ private struct DrawSlotCard: View {
                     }
                 }
 
-                let tags = GearSpecFormatter.specTags(for: item)
+                let tags = GearSpecFormatter.specTags(for: item, onCard: true)
                 if !tags.isEmpty {
                     FlowLayout(spacing: 6, lineSpacing: 6) {
                         ForEach(Array(tags.enumerated()), id: \.offset) { _, t in

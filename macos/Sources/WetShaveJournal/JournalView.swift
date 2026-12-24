@@ -1193,7 +1193,14 @@ private struct GearMiniTile: View {
         let usageHistory = catalogItem.map { store.catalogSnapshot.usageHistory(for: $0) } ?? []
         let ordinal = store.catalogSnapshot.usageOrdinal(entryID: entryID, identity: identity)
         let singleBladeUse = category == .blade ? GearKnowledgeBase.parseBladeUsage(rawValue).useCount : nil
-        let specTags = GearSpecFormatter.specTags(category: category, override: ov, includeSampleTag: true)
+        let specTags = GearSpecFormatter.specTags(category: category, override: ov, includeSampleTag: true, onCard: true)
+        let model = catalogItem.map { store.catalogSnapshot.modelLabel(for: $0, showingSpecs: true) } ?? ov.displayModel
+        let brand = GearCardText.brandLabel(brand: ov.brand, model: model)
+        let title = Text(model)
+            .font(.system(size: 16, weight: .semibold))
+            .foregroundStyle(.primary)
+            .lineLimit(3)
+            .fixedSize(horizontal: false, vertical: true)
         let knotSize = category == .brush ? ov.knotSize : nil
         let resolvedRazorType = category == .razor
             ? (ov.razorType ?? GearKnowledgeBase.inferRazorType(from: ov.name))
@@ -1226,10 +1233,14 @@ private struct GearMiniTile: View {
                     HStack(spacing: 8) {
                         BrandAvatarView(brand: ov.brand, size: 30, maxWidth: 40, category: category, alignment: .leading)
                         VStack(alignment: .leading, spacing: 2) {
-                            Text(L10n.brandDisplay(ov.brand))
-                                .font(.system(size: 13.5, weight: .medium))
-                                .foregroundStyle(.secondary)
-                                .lineLimit(1)
+                            if let brand {
+                                Text(brand)
+                                    .font(.system(size: 13.5, weight: .medium))
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                            } else {
+                                title
+                            }
                             if category == .brush, let handleBrand = ov.handleBrand, !handleBrand.isEmpty {
                                 Text(L10n.handleTag(handleBrand))
                                     .font(.system(size: 12.5))
@@ -1238,11 +1249,7 @@ private struct GearMiniTile: View {
                             }
                         }
                     }
-                    Text(catalogItem.map { store.catalogSnapshot.modelLabel(for: $0) } ?? ov.displayModel)
-                        .font(.system(size: 16, weight: .semibold))
-                        .foregroundStyle(.primary)
-                        .lineLimit(3)
-                        .fixedSize(horizontal: false, vertical: true)
+                    if brand != nil { title }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
 

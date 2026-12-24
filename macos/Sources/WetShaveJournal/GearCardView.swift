@@ -33,10 +33,10 @@ struct GearCardView: View {
         return ks
     }
 
-    private var brandSubtitle: String {
-        let brandText = L10n.brandDisplay(item.brand)
+    private var brandSubtitle: String? {
+        let brandText = GearCardText.brandLabel(brand: item.brand, model: item.model)
         if let hb = hybridHandle {
-            return "\(brandText) × \(L10n.handleTag(hb))"
+            return [brandText, L10n.handleTag(hb)].compactMap { $0 }.joined(separator: " × ")
         }
         return brandText
     }
@@ -74,7 +74,7 @@ struct GearCardView: View {
             }
             return result
         }
-        let specs = GearSpecFormatter.specTags(for: item)
+        let specs = store.catalogSnapshot.librarySpecTags(for: item)
         for (idx, tag) in specs.prefix(4).enumerated() {
             result.append(CompactPill(id: "spec-\(idx)-\(tag)", text: tag, tint: nil))
         }
@@ -119,7 +119,7 @@ struct GearCardView: View {
             }
             if let base = item.soapBase { specParts.append(base) }
         } else {
-            specParts.append(contentsOf: GearSpecFormatter.specTags(for: item))
+            specParts.append(contentsOf: GearSpecFormatter.specTags(for: item, onCard: true))
         }
         if !specParts.isEmpty {
             lines.append(specParts.joined(separator: " · "))
@@ -262,7 +262,7 @@ struct GearCardView: View {
 
             // 中部：品牌小字 + 醒目型号主标题（最多 2 行截断）
             VStack(alignment: .leading, spacing: 3) {
-                if !compact {
+                if !compact, let brandSubtitle {
                     Text(brandSubtitle)
                         .font(.system(size: 12.5, weight: .medium))
                         .foregroundStyle(.secondary)
@@ -270,7 +270,7 @@ struct GearCardView: View {
                         .minimumScaleFactor(0.8)
                         .help(brandSubtitle)
                 }
-                Text(store.catalogSnapshot.modelLabel(for: item))
+                Text(compact ? store.catalogSnapshot.modelLabel(for: item) : item.model)
                     .font(.system(size: compact ? 13 : 15.5, weight: .bold))
                     .foregroundStyle(.primary)
                     .lineLimit(2, reservesSpace: afterShave == nil)

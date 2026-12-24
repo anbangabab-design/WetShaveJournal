@@ -1,3 +1,15 @@
+# WetShaveJournal v1.5.3.4 · Build 45
+
+## 简体中文
+
+- 日记和器材库卡片的标题不再重复列出刷柄、结径和刷型。型号已有 2-Band 或 3-Band 时，卡片省去相应的段数标签。完整型号已包含品牌时，省去重复的品牌行。
+- 器材库优先显示能区分同款的规格。缩小到不显示标签时，标题仍保留同款之间的区别。器材原名、日记和使用次数保持不变。
+
+## English
+
+- Journal and library cards keep handle, knot size and shape out of the title when shown separately. Brushes named 2-Band or 3-Band no longer repeat the grade in a badge. Cards omit the brand line when the model already begins with the brand name.
+- The library prioritizes specs that distinguish variants. Compact cards retain those details in the title. Saved names, journal entries and usage counts are unchanged.
+
 # WetShaveJournal v1.5.3.3 · Build 44
 
 ## 简体中文

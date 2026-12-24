@@ -2,10 +2,17 @@ import Foundation
 
 /// Presentation only. Never use these labels as storage keys or rewrite imported text.
 extension GearCatalogSnapshot {
-    func modelLabel(for item: GearItem) -> String {
-        let model = item.model
+    /// Only add a variant to the title if the card doesn't already show it elsewhere.
+    /// Standalone labels (including compact cards and share exports) need the full distinction.
+    func modelLabel(for item: GearItem, showingSpecs: Bool = false) -> String {
+        let extra = variantSpecs(for: item, showingSpecs: showingSpecs)
+        return ([item.model] + extra).joined(separator: " · ")
+    }
+
+    private func variantSpecs(for item: GearItem, showingSpecs: Bool = false) -> [String] {
+        if showingSpecs && !item.category.supportsSample { return [] }
         let key = GearKnowledgeBase.normalizeKey(item.canonicalDisplayName)
-        guard let group = itemsByDisplayName[item.category]?[key], group.count > 1 else { return model }
+        guard let group = itemsByDisplayName[item.category]?[key], group.count > 1 else { return [] }
         let siblings = group.filter { $0.id != item.id }
         let candidates: [KeyPath<GearItem, String?>]
         switch item.category {
@@ -20,10 +27,46 @@ extension GearCatalogSnapshot {
             else { return nil }
             return value
         }
-        if item.isSample && siblings.contains(where: { !$0.isSample }) {
+        if !showingSpecs && item.isSample && siblings.contains(where: { !$0.isSample }) {
             differences.append(L10n.t("小样", "Sample"))
         }
-        return ([model] + differences).joined(separator: " · ")
+        return differences
+    }
+
+    /// The library has one line of pills. Put distinguishing specs before common ones.
+    func librarySpecTags(for item: GearItem) -> [String] {
+        let tags = GearSpecFormatter.specTags(for: item, onCard: true)
+        let priority = Set(variantSpecs(for: item).map { value in
+            switch item.category {
+            case .razor: return L10n.materialDisplay(value)
+            case .brush: return BrushMaterial(rawValue: value)?.displayName ?? value
+            default: return value
+            }
+        })
+        guard !priority.isEmpty else { return tags }
+        return tags.filter(priority.contains) + tags.filter { !priority.contains($0) }
+    }
+}
+
+enum GearCardText {
+    /// Keep a complete model such as “Mongoose II” intact, omitting the redundant brand line.
+    static func brandLabel(brand: String, model: String) -> String? {
+        let label = L10n.brandDisplay(brand).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !label.isEmpty else { return nil }
+        let title = model.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let prefix = title.range(of: label, options: [.anchored, .caseInsensitive]) else { return label }
+        guard let next = title[prefix.upperBound...].first else { return nil }
+        return next.isWhitespace ? nil : label
+    }
+}
+
+extension BadgerBand {
+    /// Match the actual grade across both UI languages. A number in a model code is not a grade.
+    func isNamed(in model: String) -> Bool {
+        if model.contains(rawValue) { return true }
+        let number = self == .twoBand ? "(?:2|two)" : "(?:3|three)"
+        let pattern = #"(?i)\b"# + number + #"[\s\p{Pd}]*band\b"#
+        return model.range(of: pattern, options: .regularExpression) != nil
     }
 }
 

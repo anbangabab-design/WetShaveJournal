@@ -869,7 +869,7 @@ enum GearSpecFormatter {
         return GearSanitizer.isShortGapSpec(trimmed) ? trimmed : nil
     }
 
-    static func specTags(for item: GearItem) -> [String] {
+    static func specTags(for item: GearItem, onCard: Bool = false) -> [String] {
         var list: [String] = []
         switch item.category {
         case .razor:
@@ -884,12 +884,8 @@ enum GearSpecFormatter {
         case .blade:
             if let bt = item.bladeType { list.append(bt.displayName) }
         case .brush:
-            if let bm = item.brushMaterial { list.append(bm.displayName) }
-            if item.brushMaterial == .badger {
-                if let bt = item.badgerTreatment { list.append(bt.displayName) }
-                if let bb = item.badgerBand { list.append(bb.displayName) }
-            }
-            if let sh = item.knotShape { list.append(sh.displayName) }
+            return brushTags(material: item.brushMaterial, treatment: item.badgerTreatment,
+                             band: item.badgerBand, shape: item.knotShape, cardModel: onCard ? item.model : nil)
         case .soap, .afterShave, .bowl, .preShave:
             for field in GearProductField.fields(for: item.category) where field != .linkedSoap {
                 let values = item.productValues(field)
@@ -905,7 +901,22 @@ enum GearSpecFormatter {
         return list
     }
 
-    static func specTags(category: GearCategory, override ov: GearOverride, includeSampleTag: Bool = false) -> [String] {
+    private static func brushTags(material: BrushMaterial?, treatment: BadgerTreatment?,
+                                  band: BadgerBand?, shape: BrushKnotShape?, cardModel: String?) -> [String] {
+        var tags: [String] = []
+        if let material { tags.append(material.displayName) }
+        if material == .badger {
+            if let treatment { tags.append(treatment.displayName) }
+            if let band, cardModel.map({ band.isNamed(in: $0) }) != true {
+                tags.append(band.displayName)
+            }
+        }
+        if let shape { tags.append(shape.displayName) }
+        return tags
+    }
+
+    static func specTags(category: GearCategory, override ov: GearOverride, includeSampleTag: Bool = false,
+                         onCard: Bool = false) -> [String] {
         var tags: [String] = []
         switch category {
         case .razor:
@@ -920,12 +931,8 @@ enum GearSpecFormatter {
         case .blade:
             if let bt = ov.bladeType { tags.append(bt.displayName) }
         case .brush:
-            if let bm = ov.brushMaterial { tags.append(bm.displayName) }
-            if ov.brushMaterial == .badger {
-                if let bt = ov.badgerTreatment { tags.append(bt.displayName) }
-                if let bb = ov.badgerBand { tags.append(bb.displayName) }
-            }
-            if let sh = ov.knotShape { tags.append(sh.displayName) }
+            return brushTags(material: ov.brushMaterial, treatment: ov.badgerTreatment,
+                             band: ov.badgerBand, shape: ov.knotShape, cardModel: onCard ? ov.displayModel : nil)
         case .soap, .afterShave:
             if includeSampleTag && ov.isSample == true {
                 tags.append(L10n.t("小样", "Sample"))
