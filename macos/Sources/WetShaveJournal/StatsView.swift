@@ -1595,7 +1595,7 @@ struct StatsView: View {
 
     private func runAIDiagnosis() async {
         guard store.aiConfig.isReady else {
-            diagnosisNotice = L10n.t("请先在「外观与设置 → AI 识别接口」中启用并填写 API Key，即可生成个人湿剃复盘报告。", "Enable and configure your AI API key in Settings to generate a personal shave diagnosis.")
+            diagnosisNotice = L10n.t("请先在「设置 → AI 识别接口」中启用并填写 API Key，即可生成个人湿剃复盘报告。", "Enable and configure your AI API key in Settings to generate a personal shave diagnosis.")
             return
         }
 

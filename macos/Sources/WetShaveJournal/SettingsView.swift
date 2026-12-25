@@ -27,7 +27,7 @@ struct SettingsView: View {
         let _ = store.language
         ScrollView {
             VStack(alignment: .leading, spacing: 24) {
-                Text(L10n.t("外观与设置", "Settings"))
+                Text(L10n.t("设置", "Settings"))
                     .font(.system(size: 28, weight: .bold, design: .rounded))
 
                 // 外观与语言

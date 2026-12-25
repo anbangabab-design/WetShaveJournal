@@ -489,7 +489,7 @@ struct RandomDrawView: View {
 
                             if !store.aiConfig.isReady {
                                 Text(L10n.t(
-                                    "在「外观与设置 → AI 识别接口」配置 API Key 后，即可在此一键让 AI 按参与品类与锁定装备智能配装。",
+                                    "在「设置 → AI 识别接口」配置 API Key 后，即可在此一键让 AI 按参与品类与锁定装备智能配装。",
                                     "Configure your AI API key in Settings to generate smart setups respecting your selected categories and locked gear."
                                 ))
                                 .font(.system(size: 13.5))

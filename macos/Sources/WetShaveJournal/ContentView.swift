@@ -16,7 +16,7 @@ enum AppTab: String, CaseIterable, Identifiable {
         case .gear: return L10n.t("器材库", "Gear")
         case .randomDraw: return L10n.t("今日配装", "Today's Setup")
         case .stats: return L10n.t("数据统计", "Stats")
-        case .settings: return L10n.t("外观与设置", "Settings")
+        case .settings: return L10n.t("设置", "Settings")
         }
     }
 
@@ -26,7 +26,7 @@ enum AppTab: String, CaseIterable, Identifiable {
         case .gear: return "tray.full.fill"
         case .randomDraw: return "dice.fill"
         case .stats: return "chart.xyaxis.line"
-        case .settings: return "slider.horizontal.3"
+        case .settings: return "gearshape"
         }
     }
 }
@@ -49,7 +49,7 @@ struct ContentView: View {
     var body: some View {
         let _ = store.language
         NavigationSplitView(columnVisibility: $columnVisibility) {
-            List(AppTab.allCases, selection: $selectedTab) { tab in
+            List(AppTab.allCases.filter { $0 != .settings }, selection: $selectedTab) { tab in
                 NavigationLink(value: tab) {
                     HStack(spacing: 10) {
                         Image(systemName: tab.icon)
@@ -77,34 +77,34 @@ struct ContentView: View {
                 }
             }
             .listStyle(.sidebar)
-            .navigationSplitViewColumnWidth(min: 196, ideal: 226, max: 264)
+            .navigationSplitViewColumnWidth(min: 182, ideal: 210, max: 252)
             .safeAreaInset(edge: .bottom) {
-                HStack(spacing: 4) {
-                    ForEach(AppearanceMode.allCases) { mode in
-                        Button {
-                            store.appearanceMode = mode
-                        } label: {
-                            Image(systemName: mode.icon)
-                                .font(.system(size: 14, weight: .medium))
-                                .frame(maxWidth: .infinity, minHeight: 30)
-                                .background(
-                                    Capsule()
-                                        .fill(store.appearanceMode == mode ? ShaveTheme.accentSoft : Color.clear)
-                                )
-                                .foregroundStyle(store.appearanceMode == mode ? ShaveTheme.accent : .secondary)
-                                .contentShape(Capsule())
+                VStack(spacing: 8) {
+                    Divider().padding(.horizontal, 10)
+                    Button {
+                        selectedTab = .settings
+                    } label: {
+                        HStack(spacing: 10) {
+                            Image(systemName: AppTab.settings.icon)
+                                .foregroundStyle(.secondary)
+                                .frame(width: 24)
+                            Text(AppTab.settings.displayName)
+                            Spacer()
                         }
-                        .buttonStyle(.plain)
-                        .frame(maxWidth: .infinity, minHeight: 30)
-                        .contentShape(Capsule())
-                        .help(mode.displayName)
+                        .font(.system(size: 15, weight: selectedTab == .settings ? .semibold : .regular))
+                        .padding(10)
+                        .background(selectedTab == .settings ? ShaveTheme.accentSoft : .clear,
+                                    in: RoundedRectangle(cornerRadius: 10))
+                        .contentShape(Rectangle())
                     }
+                    .buttonStyle(.plain)
+                    .accessibilityAddTraits(selectedTab == .settings ? .isSelected : [])
+                    .keyboardShortcut(",", modifiers: .command)
+                    AppearanceSwitch(mode: $store.appearanceMode)
+                        .padding(.horizontal, 4)
                 }
-                .padding(4)
-                .glassEffect(.regular, in: Capsule())
-                .padding(.horizontal, 12)
-                .padding(.bottom, 12)
-                .padding(.top, 4)
+                .padding(.horizontal, 10)
+                .padding(.bottom, 13)
             }
         } detail: {
             ZStack(alignment: .bottom) {
@@ -215,26 +215,19 @@ struct ContentView: View {
             .animation(.easeInOut(duration: 0.22), value: store.toast)
             .navigationTitle("")
             .toolbar {
-                ToolbarItemGroup(placement: .primaryAction) {
-                    Button {
-                        Task { await store.syncFromAppleNotes() }
-                    } label: {
-                        Label(
-                            store.isSyncing ? L10n.t("同步中...", "Syncing...") : L10n.t("同步备忘录", "Sync Notes"),
-                            systemImage: "arrow.triangle.2.circlepath"
-                        )
+                if selectedTab != .journal {
+                    ToolbarItemGroup(placement: .primaryAction) {
+                        SyncNotesButton()
+                        Button {
+                            newEntryDraft = nil
+                            showNewEntrySheet = true
+                        } label: {
+                            Label(L10n.t("记一次 SOTD", "New SOTD"), systemImage: "plus")
+                        }
+                        .buttonStyle(.glassProminent)
+                        .tint(ShaveTheme.accent)
+                        .disabled(store.isReadOnlyProtected)
                     }
-                    .disabled(store.isSyncing || store.isReadOnlyProtected)
-
-                    Button {
-                        newEntryDraft = nil
-                        showNewEntrySheet = true
-                    } label: {
-                        Label(L10n.t("记一次 SOTD", "New SOTD"), systemImage: "plus")
-                    }
-                    .buttonStyle(.glassProminent)
-                    .tint(ShaveTheme.accent)
-                    .disabled(store.isReadOnlyProtected)
                 }
             }
         }
@@ -301,5 +294,70 @@ struct ContentView: View {
         } message: {
             Text(updateService.menuAlertMessage ?? "")
         }
+    }
+}
+
+struct SyncNotesButton: View {
+    @EnvironmentObject private var store: JournalStore
+
+    var body: some View {
+        let title = store.isSyncing ? L10n.t("同步中...", "Syncing...") : L10n.t("同步备忘录", "Sync Notes")
+        Button {
+            Task { await store.syncFromAppleNotes() }
+        } label: {
+            Label(title, systemImage: "arrow.triangle.2.circlepath")
+        }
+        .help(title)
+        .disabled(store.isSyncing || store.isReadOnlyProtected)
+    }
+}
+
+private struct AppearanceSwitch: View {
+    @Binding var mode: AppearanceMode
+    @GestureState private var dragX: CGFloat?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        let modes = AppearanceMode.allCases
+        GeometryReader { geometry in
+            let width = max(1, geometry.size.width / CGFloat(modes.count))
+            let position = CGFloat(modes.firstIndex(of: mode) ?? 0) * width
+            let offset = dragX.map { min(max(0, $0 - width / 2), width * CGFloat(modes.count - 1)) } ?? position
+            ZStack(alignment: .leading) {
+                Capsule()
+                    .fill(Color.primary.opacity(0.045))
+                    .glassEffect(.regular.interactive(), in: Capsule())
+                    .frame(width: width, height: 32)
+                    .scaleEffect(x: dragX == nil || reduceMotion ? 1 : 1.08, y: dragX == nil || reduceMotion ? 1 : 0.95)
+                    .offset(x: offset)
+                    .animation(reduceMotion || dragX != nil ? nil : .spring(duration: 0.35, bounce: 0.27), value: offset)
+                    .animation(reduceMotion ? nil : .easeOut(duration: 0.14), value: dragX != nil)
+                HStack(spacing: 0) {
+                    ForEach(modes) { option in
+                        Button {
+                            mode = option
+                        } label: {
+                            Image(systemName: option.icon)
+                                .font(.system(size: 15, weight: .medium))
+                                .foregroundStyle(mode == option ? ShaveTheme.accent : .secondary)
+                                .frame(maxWidth: .infinity, minHeight: 32)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(option.displayName)
+                        .accessibilityAddTraits(mode == option ? .isSelected : [])
+                        .help(option.displayName)
+                    }
+                }
+                .highPriorityGesture(DragGesture(minimumDistance: 4)
+                    .updating($dragX) { value, state, _ in state = value.location.x }
+                    .onEnded { value in
+                        mode = modes[AppearanceMode.segmentIndex(at: value.location.x, width: geometry.size.width)]
+                    })
+            }
+        }
+        .frame(height: 32)
+        .padding(4)
+        .glassEffect(.regular, in: Capsule())
     }
 }

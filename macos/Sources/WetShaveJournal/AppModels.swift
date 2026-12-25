@@ -7,11 +7,11 @@ enum AppMetadata {
     static var version: String {
         (Bundle.main.object(forInfoDictionaryKey: "WSJReleaseVersion") as? String)
             ?? (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String)
-            ?? "1.5.3.4"
+            ?? "1.6.0"
     }
 
     static var build: String {
-        (Bundle.main.infoDictionary?["CFBundleVersion"] as? String) ?? "45"
+        (Bundle.main.infoDictionary?["CFBundleVersion"] as? String) ?? "46"
     }
 }
 
@@ -38,6 +38,12 @@ enum AppearanceMode: String, Codable, CaseIterable, Identifiable {
         case .light: return L10n.t("浅色", "Light")
         case .dark: return L10n.t("深色", "Dark")
         }
+    }
+
+    static func segmentIndex(at x: CGFloat, width: CGFloat) -> Int {
+        let count = allCases.count
+        let fraction = min(1, max(0, x / max(1, width)))
+        return min(count - 1, Int(fraction * CGFloat(count)))
     }
 
     var colorScheme: ColorScheme? {

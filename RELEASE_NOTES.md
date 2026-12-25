@@ -1,3 +1,19 @@
+# WetShaveJournal v1.6.0 · Build 46
+
+## 简体中文
+
+- 日记卡片放大了器材名称，未注明品牌时显示原有的品类剪影。BBS 改为低调的文字，微痛和刺痛保留颜色提示。
+- 搜索框旁可按效果、肤感和间隔组合筛选。点标签可单独取消条件，筛选面板里的「重置」会保留搜索词。
+- 没有照片时，剃须流程横向展开。可点击「添加照片」或把照片拖到标题、流程区域。装备卡片保留原版剪影和使用历史，增加已记录的香调、皂基荤素和须后类型等信息。
+- 工具栏可翻阅筛选结果、复制、生成分享图和编辑。删除移入「更多」，仍需确认。设置移至侧栏底部，外观切换支持点击和拖动。
+
+## English
+
+- Journal cards show larger gear names and the original category silhouettes for unbranded gear. BBS uses a quieter text label, while discomfort stays color-coded.
+- Combine result, comfort and interval filters beside search. Remove individual filters or reset them in the popover without losing your search text.
+- Entries without photos give the full width to the shave process. Add photos from the header or drop them on the header or process area. Gear cards keep the original silhouettes and usage history, with recorded details such as scent family, soap formula and aftershave type.
+- Browse filtered entries, copy, share and edit from the toolbar. Delete is under More and still requires confirmation. Settings is at the foot of the sidebar. Click or drag to switch appearance.
+
 # WetShaveJournal v1.5.3.4 · Build 45
 
 ## 简体中文

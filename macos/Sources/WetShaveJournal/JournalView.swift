@@ -59,6 +59,7 @@ struct JournalView: View {
     @State private var sharingEntry: JournalEntry? = nil
     @State private var inspectingGearItem: GearItem? = nil
     @State private var entryToDelete: JournalEntry? = nil
+    @State private var listWidth: CGFloat = 385
     @State private var availableWidth: CGFloat = 900
     @State private var compactShowingDetail: Bool = false
 
@@ -83,168 +84,45 @@ struct JournalView: View {
         store.statisticsSnapshot.entriesByDate
     }
 
-    private var resultTitle: String { L10n.t("效果", "Result") }
-    private var comfortTitle: String { L10n.t("肤感", "Comfort") }
-    private var intervalTitle: String { L10n.t("间隔", "Interval") }
-
-    @ViewBuilder private var resultOptions: some View {
-        Button(L10n.t("全部效果", "All Results")) { filters.result = nil }
-        Divider()
-        ForEach(ShaveResult.allCases) { value in
-            Button(value.displayName) { filters.result = value }
-        }
-    }
-
-    @ViewBuilder private var comfortOptions: some View {
-        Button(L10n.t("全部肤感", "All Comfort")) { filters.irritation = nil }
-        Divider()
-        ForEach(IrritationLevel.allCases) { value in
-            Button(value.displayName) { filters.irritation = value }
-        }
-    }
-
-    @ViewBuilder private var intervalOptions: some View {
-        Button(L10n.t("全部间隔", "All Intervals")) { filters.interval = nil }
-        Divider()
-        ForEach(ShaveIntervalBucket.allCases, id: \.self) { bucket in
-            Button(bucket.label(isEnglish: L10n.isEnglish)) { filters.interval = bucket }
-        }
-    }
-
-    private func filterMenu<Options: View>(_ title: String, active: Bool,
-                                           @ViewBuilder options: () -> Options) -> some View {
-        Menu(content: options) {
-            Text(title)
-                .font(.system(size: 13.5, weight: active ? .semibold : .medium))
-                .padding(.horizontal, 10).padding(.vertical, 6)
-                .background(active ? ShaveTheme.accentSoft : ShaveTheme.subtleSurface(scheme), in: Capsule())
-                .foregroundStyle(active ? ShaveTheme.accent : .primary)
-        }
-        .menuStyle(.borderlessButton)
-    }
-
     @ViewBuilder
     private func listPane(entries: [JournalEntry], activeEntry: JournalEntry?) -> some View {
         VStack(spacing: 0) {
-            VStack(spacing: 10) {
-                HStack(spacing: 8) {
-                    HStack(spacing: 8) {
-                        Image(systemName: "magnifyingglass")
-                            .font(.system(size: 14.5))
-                            .foregroundStyle(.secondary)
-                        TextField(L10n.t("搜索日期、器材或过程...", "Search date, gear, notes..."), text: $filters.searchText)
-                            .textFieldStyle(.plain)
-                            .font(.system(size: 14.5))
-                        if !filters.searchText.isEmpty {
-                            Button { filters.searchText = "" } label: {
-                                Image(systemName: "xmark.circle.fill")
-                                    .foregroundStyle(.secondary)
-                            }
-                            .buttonStyle(.plain)
-                        }
+            JournalSearchBar(filters: $filters, count: entries.count) {
+                Button {
+                    if !showCalendarPopover {
+                        calendarDisplayedMonth = activeEntry?.parsedDate ?? Date()
+                        selectedEmptyDateISO = nil
                     }
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 9)
-                    .background(
-                        RoundedRectangle(cornerRadius: 10, style: .continuous)
-                            .fill(ShaveTheme.cardBackground(scheme))
-                    )
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 10, style: .continuous)
-                            .stroke(ShaveTheme.cardBorder(scheme), lineWidth: 1)
-                    )
-
-                    Button {
-                        if !showCalendarPopover {
-                            calendarDisplayedMonth = activeEntry?.parsedDate ?? Date()
-                            selectedEmptyDateISO = nil
-                        }
-                        showCalendarPopover.toggle()
-                    } label: {
-                        Image(systemName: "calendar")
-                            .font(.system(size: 15.5, weight: .medium))
-                            .foregroundStyle(showCalendarPopover ? ShaveTheme.accent : .primary)
-                            .frame(width: 38, height: 36)
-                            .background(
-                                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                    .fill(showCalendarPopover ? ShaveTheme.accentSoft : ShaveTheme.cardBackground(scheme))
-                            )
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                    .stroke(showCalendarPopover ? ShaveTheme.accent.opacity(0.45) : ShaveTheme.cardBorder(scheme), lineWidth: 1)
-                            )
-                            .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                    }
-                    .buttonStyle(.plain)
-                    .help(L10n.t("日历定位", "Calendar Jump"))
-                    .popover(isPresented: $showCalendarPopover, arrowEdge: .bottom) {
-                        JournalCalendarPopover(
-                            entriesByDate: entriesByDate,
-                            activeDateISO: activeEntry?.date,
-                            displayedMonth: $calendarDisplayedMonth,
-                            selectedEmptyDateISO: $selectedEmptyDateISO,
-                            onSelectRecordedDate: { _, dayEntries in
-                                jumpToRecordedDate(dayEntries: dayEntries)
-                            },
-                            onRequestBackfill: { isoDate, date in
-                                showCalendarPopover = false
-                                selectedEmptyDateISO = nil
-                                backfillDateTarget = BackfillDateTarget(id: isoDate, date: date)
-                            }
-                        )
-                        .environmentObject(store)
-                    }
+                    showCalendarPopover.toggle()
+                } label: {
+                    Image(systemName: "calendar")
+                        .font(.system(size: 15.5, weight: .medium))
+                        .foregroundStyle(showCalendarPopover ? ShaveTheme.accent : .primary)
+                        .frame(width: 37, height: 37)
+                        .contentShape(Circle())
                 }
-
-                HStack(spacing: 7) {
-                    ViewThatFits(in: .horizontal) {
-                        HStack(spacing: 6) {
-                            filterMenu(filters.result?.displayName ?? resultTitle, active: filters.result != nil) { resultOptions }
-                            filterMenu(filters.irritation?.displayName ?? comfortTitle, active: filters.irritation != nil) { comfortOptions }
-                            filterMenu(filters.interval?.label(isEnglish: L10n.isEnglish) ?? intervalTitle, active: filters.interval != nil) { intervalOptions }
+                .buttonStyle(.plain)
+                .glassEffect(.regular.interactive(), in: Circle())
+                .accessibilityLabel(L10n.t("日历定位", "Calendar Jump"))
+                .help(L10n.t("日历定位", "Calendar Jump"))
+                .popover(isPresented: $showCalendarPopover, arrowEdge: .bottom) {
+                    JournalCalendarPopover(
+                        entriesByDate: entriesByDate,
+                        activeDateISO: activeEntry?.date,
+                        displayedMonth: $calendarDisplayedMonth,
+                        selectedEmptyDateISO: $selectedEmptyDateISO,
+                        onSelectRecordedDate: { _, dayEntries in
+                            jumpToRecordedDate(dayEntries: dayEntries)
+                        },
+                        onRequestBackfill: { isoDate, date in
+                            showCalendarPopover = false
+                            selectedEmptyDateISO = nil
+                            backfillDateTarget = BackfillDateTarget(id: isoDate, date: date)
                         }
-                        .fixedSize()
-                        Menu {
-                            Menu(resultTitle) { resultOptions }
-                            Menu(comfortTitle) { comfortOptions }
-                            Menu(intervalTitle) { intervalOptions }
-                        } label: {
-                            HStack(spacing: 4) {
-                                Label(L10n.t("筛选", "Filters"), systemImage: "line.3.horizontal.decrease")
-                                if filters.isActive {
-                                    Text(String(filters.activeCount)).monospacedDigit()
-                                        .padding(.horizontal, 5).background(ShaveTheme.accentSoft, in: Capsule())
-                                }
-                            }
-                        }
-                        .menuStyle(.borderlessButton)
-                        .fixedSize()
-                    }
-
-                    if filters.isActive {
-                        Button {
-                            filters = JournalFilters()
-                        } label: {
-                            Text(L10n.t("清除", "Clear"))
-                                .font(.system(size: 13.5, weight: .medium))
-                                .foregroundStyle(ShaveTheme.accent)
-                                .padding(.horizontal, 6)
-                                .padding(.vertical, 4)
-                                .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                    }
-
-                    Spacer()
-                    Text(L10n.t("\(entries.count) 篇", "\(entries.count)"))
-                        .font(.system(size: 13.5, design: .monospaced))
-                        .foregroundStyle(.secondary)
+                    )
+                    .environmentObject(store)
                 }
             }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 12)
-
-            Divider()
 
             if entries.isEmpty {
                 VStack {
@@ -256,7 +134,7 @@ struct JournalView: View {
                         systemImage: "book.closed",
                         description: Text(
                             store.database.entries.isEmpty
-                                ? L10n.t("点击右上角「记一次 SOTD」开始记录", "Click New SOTD to log your first shave")
+                                ? L10n.t("点击工具栏的「＋」开始记录", "Click New SOTD to log your first shave")
                                 : L10n.t("尝试更换关键词或清除筛选", "Try another keyword or clear filters")
                         )
                     )
@@ -271,7 +149,7 @@ struct JournalView: View {
                                 entryRow(entry, entries: entries, activeEntryID: activeEntry?.id, proxy: proxy)
                             }
                         }
-                        .padding(11)
+                        .padding(13)
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .onChange(of: scrollRequestToken, initial: true) { _, _ in
@@ -365,10 +243,6 @@ struct JournalView: View {
             EntryDetailPane(
                 entry: entry,
                 onBackToList: showBackButton ? { compactShowingDetail = false } : nil,
-                onCopySOTD: { format in copySOTD(entry, format: format) },
-                onOpenShareCard: { sharingEntry = entry },
-                onEdit: { editingEntry = entry },
-                onDelete: { entryToDelete = entry },
                 onInspectGear: { inspectingGearItem = $0 },
                 onSelectHistoryEntry: { revealEntry($0) }
             )
@@ -411,6 +285,15 @@ struct JournalView: View {
         }
     }
 
+    @ViewBuilder
+    private func toolbarLabel(_ title: String, icon: String) -> some View {
+        if availableWidth >= 900 {
+            Label(title, systemImage: icon).labelStyle(.titleAndIcon)
+        } else {
+            Label(title, systemImage: icon).labelStyle(.iconOnly)
+        }
+    }
+
     var body: some View {
         let _ = store.language
         let entries = filters.apply(to: store.database.entries, snapshot: store.statisticsSnapshot)
@@ -425,7 +308,8 @@ struct JournalView: View {
             } else {
                 HSplitView {
                     listPane(entries: entries, activeEntry: activeEntry)
-                        .frame(minWidth: 250, idealWidth: 315, maxWidth: 400, maxHeight: .infinity, alignment: .top)
+                        .frame(minWidth: 250, idealWidth: 385, maxWidth: 405, maxHeight: .infinity, alignment: .top)
+                        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { listWidth = $0 }
 
                     detailPane(entry: activeEntry, showBackButton: false)
                         .frame(minWidth: 340, maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
@@ -440,6 +324,75 @@ struct JournalView: View {
                     .onChange(of: geo.size.width) { _, w in availableWidth = w }
             }
         )
+        .toolbar {
+            if availableWidth >= 800 {
+                ToolbarItem(placement: .navigation) {
+                    Text(L10n.t("全部日记", "All Entries"))
+                        .font(.system(size: 19, weight: .bold))
+                        .frame(width: max(106, listWidth - 134), alignment: .leading)
+                        .padding(.leading, 12)
+                }
+                .sharedBackgroundVisibility(.hidden)
+            }
+            ToolbarItemGroup(placement: .navigation) {
+                SyncNotesButton()
+                Button(action: onCreateNew) {
+                    Label(L10n.t("记一次 SOTD", "New SOTD"), systemImage: "plus")
+                }
+                .buttonStyle(.glassProminent).tint(ShaveTheme.accent)
+                .help(L10n.t("记一次 SOTD", "New SOTD"))
+                .disabled(store.isReadOnlyProtected)
+            }
+            if let entry = activeEntry, !usesCompactSingleColumn || compactShowingDetail {
+                if availableWidth >= 740 {
+                    ToolbarSpacer(.fixed, placement: .primaryAction)
+                    ToolbarItemGroup(placement: .primaryAction) {
+                        let nav = JournalNavigation(entries: entries, current: entry.id)
+                        Button {
+                            if let id = nav.previous { revealEntry(id) }
+                        } label: {
+                            Label(L10n.t("上一篇", "Previous entry"), systemImage: "chevron.up")
+                        }
+                        .help(L10n.t("上一篇", "Previous entry")).disabled(nav.previous == nil)
+                        Button {
+                            if let id = nav.next { revealEntry(id) }
+                        } label: {
+                            Label(L10n.t("下一篇", "Next entry"), systemImage: "chevron.down")
+                        }
+                        .help(L10n.t("下一篇", "Next entry")).disabled(nav.next == nil)
+                    }
+                }
+                ToolbarSpacer(.flexible, placement: .primaryAction)
+                ToolbarItemGroup(placement: .primaryAction) {
+                    Menu {
+                        ForEach(SOTDTextExportFormat.allCases) { format in
+                            Button(format.menuTitle) { copySOTD(entry, format: format) }
+                        }
+                    } label: {
+                        toolbarLabel(L10n.t("复制", "Copy"), icon: "doc.on.doc")
+                    }
+                    .help(L10n.t("选择文案格式复制（默认省略个人备注）", "Copy text without personal notes"))
+                    Button { sharingEntry = entry } label: {
+                        toolbarLabel(L10n.t("生成分享图", "Share Card"), icon: "photo.artframe")
+                    }
+                    .help(L10n.t("生成分享图", "Share Card"))
+                    Button { editingEntry = entry } label: {
+                        toolbarLabel(L10n.t("编辑", "Edit"), icon: "square.and.pencil")
+                    }
+                    .help(L10n.t("编辑", "Edit"))
+                    .disabled(store.isReadOnlyProtected)
+                    Menu {
+                        Button(role: .destructive) { entryToDelete = entry } label: {
+                            Label(L10n.t("删除", "Delete"), systemImage: "trash")
+                        }
+                        .disabled(store.isReadOnlyProtected)
+                    } label: {
+                        Label(L10n.t("更多", "More"), systemImage: "ellipsis")
+                    }
+                    .help(L10n.t("更多", "More"))
+                }
+            }
+        }
         .onChange(of: entryToReveal, initial: true) { _, entryID in
             guard let entryID else { return }
             revealEntry(entryID)
@@ -556,7 +509,7 @@ private struct EntryRowCard: View {
             let displayModel = ov.displayModel.trimmingCharacters(in: .whitespacesAndNewlines)
             let shortName = displayModel.isEmpty ? ov.name : displayModel
             let brandText = L10n.brandDisplay(ov.brand)
-            let isGenericBrand = ov.brand.isEmpty || ov.brand == "品牌未注明" || ov.brand == "无品牌" || ov.brand == "仿刀"
+            let isGenericBrand = !GearCardText.hasBrand(ov.brand) || ov.brand == "仿刀"
             let fullLabel: String
             if isGenericBrand || shortName.lowercased().hasPrefix(brandText.lowercased()) {
                 fullLabel = "\(category.singularName)：\(shortName)"
@@ -587,33 +540,33 @@ private struct EntryRowCard: View {
 
     private var dateLabel: some View {
         Text(entry.date)
-            .font(.system(size: 13.5, weight: .medium, design: .rounded))
-            .foregroundStyle(isSelected ? ShaveTheme.readableInk(ShaveTheme.accent, scheme: scheme) : .secondary)
+            .font(.system(size: 14.5, weight: .semibold, design: .rounded))
+            .foregroundStyle(isSelected ? ShaveTheme.readableInk(ShaveTheme.accent, scheme: scheme) : .primary)
             .fixedSize()
     }
 
     private func statusLabels(_ proc: ParsedProcess) -> some View {
-        let hasIssue = entry.hasSyncConflict == true || entry.suspectedDuplicate == true
         return HStack(spacing: 6) {
             if entry.hasSyncConflict == true {
                 TagPill(text: L10n.t("同步冲突", "Conflict"), color: ShaveTheme.crimson)
             } else if entry.suspectedDuplicate == true {
                 TagPill(text: L10n.t("疑似重复", "Dup?"), color: ShaveTheme.amber)
             }
+            if let res = proc.result {
+                Text(res.displayName)
+                    .foregroundStyle(res == .bbs ? ShaveTheme.forestInk(scheme) : Color.secondary)
+            }
+            if proc.result != nil && proc.irritation != nil {
+                Text("·").foregroundStyle(.tertiary)
+            }
             if let irr = proc.irritation {
                 Text(irr.displayName)
                     .foregroundStyle(irr == .painless ? Color.secondary
                                      : ShaveTheme.readableInk(ShaveTheme.irritationColor(irr), scheme: scheme))
             }
-            if let res = proc.result {
-                if res == .bbs && !hasIssue {
-                    TagPill(text: res.displayName, color: ShaveTheme.forest, filled: true)
-                } else {
-                    Text(res.displayName).foregroundStyle(.secondary)
-                }
-            }
         }
-        .font(.system(size: 12, weight: .medium))
+        .font(.system(size: 12.5, weight: .medium))
+        .fixedSize()
         .accessibilityElement(children: .combine)
     }
 
@@ -621,7 +574,7 @@ private struct EntryRowCard: View {
         let proc = store.parsedProcess(for: entry)
         let gearSlots = buildGearSlots()
 
-        VStack(alignment: .leading, spacing: 11) {
+        VStack(alignment: .leading, spacing: 15) {
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: 5) {
                     dateLabel
@@ -647,25 +600,35 @@ private struct EntryRowCard: View {
                         GridItem(.flexible(minimum: 0), spacing: 9, alignment: .leading)
                     ],
                     alignment: .leading,
-                    spacing: 10
+                    spacing: 14
                 ) {
                     ForEach(gearSlots) { slot in
-                        HStack(spacing: 7.5) {
-                            BrandAvatarView(brand: slot.brand, size: 28, maxWidth: 35, category: slot.category)
+                        HStack(spacing: 6) {
+                            if GearCardText.hasBrand(slot.brand) {
+                                BrandAvatarView(brand: slot.brand, size: 21, maxWidth: 27, category: slot.category)
+                                    .frame(width: 27)
+                            } else {
+                                GearSilhouetteShape(category: slot.category, razorType: nil, bladeType: nil)
+                                    .fill(.secondary, style: FillStyle(eoFill: true))
+                                    .frame(width: 27, height: 25)
+                                    .accessibilityHidden(true)
+                            }
                             Text(slot.shortName)
-                                .font(.system(size: 14, weight: .medium))
+                                .font(.system(size: 15, weight: .medium))
                                 .foregroundStyle(.primary)
                                 .lineLimit(1)
                                 .truncationMode(.tail)
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)
+                        .accessibilityElement(children: .ignore)
+                        .accessibilityLabel(slot.fullLabel)
                         .help(slot.fullLabel)
                     }
                 }
             }
         }
         .padding(.horizontal, 14)
-        .padding(.vertical, 14)
+        .padding(.vertical, 16)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(
             RoundedRectangle(cornerRadius: 13, style: .continuous)
@@ -685,10 +648,6 @@ private struct EntryDetailPane: View {
 
     let entry: JournalEntry
     var onBackToList: (() -> Void)? = nil
-    let onCopySOTD: (SOTDTextExportFormat) -> Void
-    let onOpenShareCard: () -> Void
-    let onEdit: () -> Void
-    let onDelete: () -> Void
     let onInspectGear: (GearItem) -> Void
     let onSelectHistoryEntry: (String) -> Void
 
@@ -721,49 +680,60 @@ private struct EntryDetailPane: View {
         return tiles
     }
 
+    @State private var dropTarget = false
+
+    private var dateContext: String {
+        let weekday = entry.parsedDate?.formatted(.dateTime.weekday(.wide)
+            .locale(Locale(identifier: L10n.isEnglish ? "en_US" : "zh_CN")))
+        let gap = store.statisticsSnapshot.intervalByEntryID[entry.id]?.label(isEnglish: L10n.isEnglish)
+        return [weekday, gap].compactMap { $0 }.joined(separator: "  ·  ")
+    }
+
+    private var addPhotos: some View {
+        Button {
+            let urls = PhotoInputHelper.pickMultiplePhotoURLs(title: L10n.t("选择 SOTD 照片", "Choose SOTD Photos"))
+            guard !urls.isEmpty else { return }
+            Task { await store.attachPhotos(payloads: urls.map { .fileURL($0) }, toEntry: entry.id) }
+        } label: {
+            Label(L10n.t("添加照片", "Add Photos"), systemImage: "photo.badge.plus")
+        }
+        .font(.system(size: 14, weight: .medium))
+        .buttonStyle(.plain)
+        .foregroundStyle(ShaveTheme.accent)
+        .help(L10n.t("添加或拖入 SOTD 照片", "Add or drop SOTD photos"))
+        .disabled(store.isReadOnlyProtected)
+    }
+
+    private var heading: some View {
+        let date = Text("SOTD · \(entry.date)")
+            .font(.system(size: 26, weight: .bold, design: .rounded))
+            .lineLimit(1)
+            .minimumScaleFactor(0.8)
+        let context = Text(dateContext).font(.system(size: 14)).foregroundStyle(.secondary)
+        return ViewThatFits(in: .horizontal) {
+            HStack(alignment: .firstTextBaseline, spacing: 16) {
+                date.fixedSize()
+                context.fixedSize()
+                Spacer(minLength: 4)
+                addPhotos.fixedSize()
+            }
+            VStack(alignment: .leading, spacing: 8) {
+                date
+                HStack { context; Spacer(); addPhotos.fixedSize() }
+            }
+        }
+    }
+
     @ViewBuilder
-    private var detailActionButtons: some View {
-        HStack(spacing: 7) {
-            Menu {
-                ForEach(SOTDTextExportFormat.allCases) { format in
-                    Button(format.menuTitle) {
-                        onCopySOTD(format)
-                    }
-                }
-            } label: {
-                Label(L10n.t("复制", "Copy"), systemImage: "doc.on.doc")
-                    .font(.system(size: 13.5, weight: .medium))
-                    .lineLimit(1)
+    private func overview(_ parsed: ParsedProcess) -> some View {
+        let process = ShaveProcessSection(entry: entry, process: parsed)
+        if store.entryPhotoHashes(for: entry.id).isEmpty {
+            SectionCard(inset: 18) { process }
+        } else {
+            EntryOverviewLayout(spacing: columnSpacing) {
+                EntryDetailPhotoCard(entry: entry).id(entry.id)
+                SectionCard(inset: 14, fillsHeight: true) { process }
             }
-            .menuStyle(.borderedButton)
-            .fixedSize()
-            .help(L10n.t("选择 4 种文案格式复制（默认省略个人备注）", "Copy SOTD text in 4 formats (omits personal notes by default)"))
-
-            Button(action: onOpenShareCard) {
-                Label(L10n.t("生成分享图", "Share Card"), systemImage: "photo.artframe")
-                    .font(.system(size: 13.5, weight: .medium))
-                    .lineLimit(1)
-            }
-            .buttonStyle(.bordered)
-            .fixedSize()
-            .help(L10n.t("预览并导出杂志风 SOTD 分享图", "Preview and export magazine-style SOTD share card"))
-
-            Button(action: onEdit) {
-                Label(L10n.t("编辑", "Edit"), systemImage: "pencil")
-                    .font(.system(size: 13.5, weight: .medium))
-                    .lineLimit(1)
-            }
-            .buttonStyle(.bordered)
-            .fixedSize()
-            .disabled(store.isReadOnlyProtected)
-
-            Button(role: .destructive, action: onDelete) {
-                Image(systemName: "trash")
-            }
-            .buttonStyle(.bordered)
-            .fixedSize()
-            .disabled(store.isReadOnlyProtected)
-            .help(L10n.t("删除", "Delete"))
         }
     }
 
@@ -773,8 +743,7 @@ private struct EntryDetailPane: View {
         let setupColumnCount = setupGridWidth >= 480 ? 2 : 1
         let setupColumns = Array(repeating: GridItem(.flexible(), spacing: columnSpacing), count: setupColumnCount)
         let tileEstimatedWidth = setupColumnCount == 2 ? (setupGridWidth - columnSpacing) * 0.5 : setupGridWidth
-        let isNarrowTile = tileEstimatedWidth < 310
-        let silhouetteSize: CGFloat = tileEstimatedWidth < 290 ? 48 : 60
+        let silhouetteSize: CGFloat = tileEstimatedWidth < 268 ? 52 : 70
 
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
@@ -786,68 +755,49 @@ private struct EntryDetailPane: View {
                     .buttonStyle(.bordered)
                 }
 
-                // 窄窗时日期和操作分行，按钮保留完整文案。
-                ViewThatFits(in: .horizontal) {
-                    HStack(alignment: .center, spacing: 10) {
-                        Text("SOTD · \(entry.date)")
-                            .font(.system(size: 26, weight: .bold, design: .rounded))
-                            .lineLimit(1)
-                            .fixedSize()
-                        Spacer(minLength: 8)
-                        detailActionButtons
-                    }
-
-                    VStack(alignment: .leading, spacing: 10) {
-                        Text("SOTD · \(entry.date)")
-                            .font(.system(size: 24, weight: .bold, design: .rounded))
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.85)
-                        detailActionButtons
+                VStack(spacing: 19) {
+                    heading
+                    overview(proc)
+                }
+                .contentShape(Rectangle())
+                .overlay {
+                    if dropTarget && !store.isReadOnlyProtected {
+                        RoundedRectangle(cornerRadius: 15)
+                            .strokeBorder(ShaveTheme.accent, lineWidth: 2)
+                            .allowsHitTesting(false)
                     }
                 }
-
-                EntryOverviewLayout(spacing: columnSpacing) {
-                    EntryDetailPhotoCard(entry: entry)
-                        .id(entry.id)
-                    SectionCard(inset: 14, fillsHeight: true) {
-                        ShaveProcessSection(entry: entry, process: proc)
-                    }
-                }
-
-                // 器材组合双列配对网格（窄窗自动回退单列）
-                SectionCard {
-                    VStack(alignment: .leading, spacing: 16) {
-                        Text(L10n.t("本日装备", "Setup"))
-                            .font(.system(size: 17.5, weight: .semibold))
-
-                        if setupTiles.isEmpty {
-                            Text(L10n.t("本篇未记录装备信息", "No gear recorded for this entry"))
-                                .font(.system(size: 14.5))
-                                .foregroundStyle(.secondary)
-                        } else {
-                            LazyVGrid(columns: setupColumns, spacing: columnSpacing) {
-                                ForEach(setupTiles) { tile in
-                                    GearMiniTile(
-                                        entryID: entry.id,
-                                        category: tile.category,
-                                        rawValue: tile.rawValue,
-                                        silhouetteSize: silhouetteSize,
-                                        isNarrowTile: isNarrowTile,
-                                        onInspectGear: onInspectGear,
-                                        onSelectHistoryEntry: onSelectHistoryEntry
-                                    )
-                                }
-                            }
-                            .background(
-                                GeometryReader { geo in
-                                    Color.clear
-                                        .onAppear { setupGridWidth = geo.size.width }
-                                        .onChange(of: geo.size.width) { _, newWidth in
-                                            setupGridWidth = newWidth
-                                        }
-                                }
-                            )
+                .onDrop(of: [.fileURL, .image], isTargeted: $dropTarget) { providers in
+                    guard !store.isReadOnlyProtected else { return false }
+                    return PhotoInputHelper.extractDroppedPayloads(from: providers) { [store, entryID = entry.id] payloads in
+                        Task { @MainActor in
+                            await store.attachPhotos(payloads: payloads, toEntry: entryID)
                         }
+                    }
+                }
+
+                VStack(alignment: .leading, spacing: 12) {
+                    Text(L10n.t("本日装备", "Setup"))
+                        .font(.system(size: 18, weight: .semibold))
+                    if setupTiles.isEmpty {
+                        Text(L10n.t("本篇未记录装备信息", "No gear recorded for this entry"))
+                            .font(.system(size: 14.5))
+                            .foregroundStyle(.secondary)
+                    } else {
+                        LazyVGrid(columns: setupColumns, spacing: columnSpacing) {
+                            ForEach(setupTiles) { tile in
+                                GearMiniTile(
+                                    entryID: entry.id,
+                                    category: tile.category,
+                                    rawValue: tile.rawValue,
+                                    silhouetteSize: silhouetteSize,
+                                    onInspectGear: onInspectGear,
+                                    onSelectHistoryEntry: onSelectHistoryEntry
+                                )
+                            }
+                        }
+                        .id(entry.id)
+                        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { setupGridWidth = $0 }
                     }
                 }
 
@@ -914,21 +864,9 @@ private struct EntryDetailPhotoCard: View {
 
     @AppStorage("wsj.journal.showFullPhoto") private var showsFullComposition = false
     @State private var selectedHash: String?
-    @State private var isHovered = false
-    @State private var isDropTargeted = false
     @State private var lightboxPresentation: PhotoLightboxPresentation?
 
     private let shape = RoundedRectangle(cornerRadius: 15, style: .continuous)
-
-    private static let placeholderImage: NSImage? = {
-        let mainURL = Bundle.main.url(forResource: "sotd_placeholder", withExtension: "png")
-        #if SWIFT_PACKAGE
-        let url = mainURL ?? Bundle.module.url(forResource: "sotd_placeholder", withExtension: "png")
-        #else
-        let url = mainURL
-        #endif
-        return url.flatMap { NSImage(contentsOf: $0) }
-    }()
 
     var body: some View {
         let photoSet = store.entryPhotoSet(for: entry.id)
@@ -938,9 +876,7 @@ private struct EntryDetailPhotoCard: View {
         shape.fill(ShaveTheme.cardBackground(scheme))
             .frame(minHeight: 190, maxHeight: .infinity)
             .overlay {
-                if hashes.isEmpty {
-                    emptyCard
-                } else {
+                if !hashes.isEmpty {
                     photo(hashes: hashes, index: index, cover: photoSet.effectiveCover)
                 }
             }
@@ -955,55 +891,6 @@ private struct EntryDetailPhotoCard: View {
                 PhotoLightboxView(presentation: presentation)
                     .environmentObject(store)
             }
-    }
-
-    private var emptyCard: some View {
-        let help = L10n.t("添加或拖入 SOTD 照片", "Add or drop SOTD photos")
-
-        return Button {
-            let urls = PhotoInputHelper.pickMultiplePhotoURLs(title: L10n.t("选择 SOTD 照片", "Choose SOTD Photos"))
-            if !urls.isEmpty {
-                Task { await store.attachPhotos(payloads: urls.map { .fileURL($0) }, toEntry: entry.id) }
-            }
-        } label: {
-            Color.clear
-                .overlay {
-                    if let image = Self.placeholderImage {
-                        Image(nsImage: image)
-                            .renderingMode(.template)
-                            .resizable()
-                            .scaledToFit()
-                            .frame(maxWidth: 220, maxHeight: 150)
-                            .foregroundStyle(Color.secondary.opacity(0.32))
-                    }
-                }
-                .overlay(alignment: .bottomTrailing) {
-                    Image(systemName: "plus")
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(isHovered || isDropTargeted ? Color.primary : Color.secondary)
-                        .frame(width: 30, height: 30)
-                        .background(ShaveTheme.subtleSurface(scheme), in: Circle())
-                        .padding(11)
-                }
-                .contentShape(shape)
-        }
-        .buttonStyle(.plain)
-        .overlay {
-            shape.strokeBorder(isDropTargeted ? ShaveTheme.accent : ShaveTheme.cardBorder(scheme))
-                .allowsHitTesting(false)
-        }
-        .onHover { isHovered = $0 }
-        .help(help)
-        .accessibilityLabel(help)
-        .disabled(store.isReadOnlyProtected)
-        .onDrop(of: [.fileURL, .image], isTargeted: $isDropTargeted) { providers in
-            guard !store.isReadOnlyProtected else { return false }
-            return PhotoInputHelper.extractDroppedPayloads(from: providers) { [store, entryID = entry.id] payloads in
-                Task { @MainActor in
-                    await store.attachPhotos(payloads: payloads, toEntry: entryID)
-                }
-            }
-        }
     }
 
     private func photo(hashes: [String], index: Int, cover: String?) -> some View {
@@ -1112,7 +999,6 @@ private struct GearMiniTile: View {
     let category: GearCategory
     let rawValue: String
     var silhouetteSize: CGFloat = 60
-    var isNarrowTile: Bool = false
     let onInspectGear: (GearItem) -> Void
     let onSelectHistoryEntry: (String) -> Void
 
@@ -1193,11 +1079,11 @@ private struct GearMiniTile: View {
         let usageHistory = catalogItem.map { store.catalogSnapshot.usageHistory(for: $0) } ?? []
         let ordinal = store.catalogSnapshot.usageOrdinal(entryID: entryID, identity: identity)
         let singleBladeUse = category == .blade ? GearKnowledgeBase.parseBladeUsage(rawValue).useCount : nil
-        let specTags = GearSpecFormatter.specTags(category: category, override: ov, includeSampleTag: true, onCard: true)
+        let specTags = GearCardText.journalSpecs(category: category, gear: ov)
         let model = catalogItem.map { store.catalogSnapshot.modelLabel(for: $0, showingSpecs: true) } ?? ov.displayModel
-        let brand = GearCardText.brandLabel(brand: ov.brand, model: model)
+        let brand = GearCardText.hasBrand(ov.brand) ? GearCardText.brandLabel(brand: ov.brand, model: model) : nil
         let title = Text(model)
-            .font(.system(size: 16, weight: .semibold))
+            .font(.system(size: 17, weight: .semibold))
             .foregroundStyle(.primary)
             .lineLimit(3)
             .fixedSize(horizontal: false, vertical: true)
@@ -1212,81 +1098,51 @@ private struct GearMiniTile: View {
         // 热区彻底隔离：卡片点击按钮置于 .background 兄弟层，前景静态内容禁用 hit-testing 透传点击，
         // 仅次数胶囊 Button 在前景独立响应，彻底消除嵌套手势误触。
         VStack(alignment: .leading, spacing: 9) {
-            if category == .blade && singleBladeUse != nil && isNarrowTile {
-                VStack(alignment: .leading, spacing: 5) {
-                    categoryLabel
-                    FlowLayout(spacing: 5, lineSpacing: 5) {
-                        usageBadges(singleBladeUse: singleBladeUse, ordinal: ordinal, catalogItem: catalogItem, usageHistory: usageHistory)
-                    }
-                    .frame(maxWidth: .infinity, alignment: .trailing)
-                }
-            } else {
-                HStack(spacing: 5) {
-                    categoryLabel
-                    Spacer(minLength: 4)
-                    usageBadges(singleBladeUse: singleBladeUse, ordinal: ordinal, catalogItem: catalogItem, usageHistory: usageHistory)
-                }
+            HStack(spacing: 5) {
+                categoryLabel
+                Spacer(minLength: 4)
+                usageBadges(singleBladeUse: singleBladeUse, ordinal: ordinal, catalogItem: catalogItem, usageHistory: usageHistory)
             }
-
-            HStack(alignment: .center, spacing: 10) {
+            HStack(spacing: 8) {
                 VStack(alignment: .leading, spacing: 5) {
-                    HStack(spacing: 8) {
-                        BrandAvatarView(brand: ov.brand, size: 30, maxWidth: 40, category: category, alignment: .leading)
-                        VStack(alignment: .leading, spacing: 2) {
-                            if let brand {
-                                Text(brand)
-                                    .font(.system(size: 13.5, weight: .medium))
-                                    .foregroundStyle(.secondary)
-                                    .lineLimit(1)
-                            } else {
-                                title
-                            }
-                            if category == .brush, let handleBrand = ov.handleBrand, !handleBrand.isEmpty {
-                                Text(L10n.handleTag(handleBrand))
-                                    .font(.system(size: 12.5))
-                                    .foregroundStyle(.tertiary)
-                                    .lineLimit(2)
-                            }
-                        }
+                    if let brand {
+                        Text(brand)
+                            .font(.system(size: 14))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
                     }
-                    if brand != nil { title }
+                    title
+                    if category == .brush, let handleBrand = ov.handleBrand, !handleBrand.isEmpty {
+                        Text(L10n.handleTag(handleBrand)).font(.system(size: 12.5)).foregroundStyle(.secondary)
+                    }
+                    let specs = ([knotSize].compactMap { $0 } + specTags).filter { !$0.isEmpty }
+                    if !specs.isEmpty {
+                        Text(specs.joined(separator: "  ·  "))
+                            .font(.system(size: 13))
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
 
-                GearSilhouetteView(
-                    category: category,
-                    razorType: resolvedRazorType,
-                    bladeType: resolvedBladeType,
-                    size: silhouetteSize
-                )
+                GearSilhouetteView(category: category, razorType: resolvedRazorType,
+                                   bladeType: resolvedBladeType, size: silhouetteSize)
             }
             .allowsHitTesting(false)
-
-            if !specTags.isEmpty || knotSize?.isEmpty == false {
-                FlowLayout(spacing: 5, lineSpacing: 5) {
-                    if let knotSize, !knotSize.isEmpty {
-                        TagPill(text: knotSize, color: ShaveTheme.accent)
-                    }
-                    ForEach(Array(specTags.enumerated()), id: \.offset) { _, tag in
-                        TagPill(text: tag, neutral: true)
-                    }
-                }
-                .allowsHitTesting(false)
-            }
         }
         .padding(16)
-        .frame(maxWidth: .infinity, minHeight: 102, maxHeight: .infinity, alignment: .topLeading)
+        .frame(maxWidth: .infinity, minHeight: 137, maxHeight: .infinity, alignment: .topLeading)
         .background {
             ZStack {
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .fill(ShaveTheme.subtleSurface(scheme))
+                RoundedRectangle(cornerRadius: 15, style: .continuous)
+                    .fill(ShaveTheme.cardBackground(scheme))
                 if let item = catalogItem {
                     Button {
                         guard !showsUsageHistory, !isHoveringCount else { return }
                         onInspectGear(item)
                     } label: {
                         Color.clear
-                            .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                            .contentShape(RoundedRectangle(cornerRadius: 15, style: .continuous))
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel(ov.canonicalDisplayName)
@@ -1298,14 +1154,14 @@ private struct GearMiniTile: View {
             }
         }
         .overlay(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
+            RoundedRectangle(cornerRadius: 15, style: .continuous)
                 .stroke(
-                    (isHoveringCard && catalogItem != nil) ? ShaveTheme.accent.opacity(0.45) : Color.clear,
-                    lineWidth: 1.2
+                    (isHoveringCard && catalogItem != nil) ? ShaveTheme.accent.opacity(0.45) : ShaveTheme.cardBorder(scheme),
+                    lineWidth: 1
                 )
                 .allowsHitTesting(false)
         )
-        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .clipShape(RoundedRectangle(cornerRadius: 15, style: .continuous))
         .onHover { hovering in
             isHoveringCard = hovering
             if !hovering {
@@ -1333,10 +1189,9 @@ struct ShaveProcessSection: View {
         let showsHotTowel = entry.fieldValue(for: "是否热敷") == "是"
         let method = entry.pureLatheringMethod
         let lather = L10n.latheringDisplay(method)
-        let bowl = method == LatheringMethod.bowl.rawValue ? entry.bowl : ""
         return [
             Preparation(title: L10n.t("取皂", "Loading"), value: L10n.loadingDisplay(entry.loadingMethod), icon: "hand.draw"),
-            Preparation(title: L10n.t("起泡", "Lather"), value: bowl.isEmpty ? lather : "\(lather) · \(bowl)",
+            Preparation(title: L10n.t("起泡", "Lather"), value: lather,
                         icon: method == LatheringMethod.bowl.rawValue ? GearCategory.bowl.icon : "bubbles.and.sparkles"),
             Preparation(title: L10n.t("浴后", "Post-Shower"), value: localizedFlag(entry.afterShower), icon: "shower"),
             Preparation(title: L10n.t("明矾", "Alum"), value: localizedFlag(entry.alum), icon: "diamond"),
@@ -1345,102 +1200,113 @@ struct ShaveProcessSection: View {
         ].filter { !$0.value.isEmpty }
     }
 
-    private var hasSummary: Bool {
-        !process.passes.isEmpty || process.result != nil || process.irritation != nil
-    }
-
     var body: some View {
         let details = preparation
-        VStack(alignment: .leading, spacing: 8) {
-            Text(L10n.t("剃须流程", "Shave Process"))
-                .font(.system(size: 15, weight: .semibold))
-                .frame(height: 23, alignment: .leading)
-
-            if hasSummary {
-                summary
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(spacing: 8) {
+                Text(L10n.t("剃须流程", "Shave Process"))
+                    .font(.system(size: 17, weight: .semibold))
+                Spacer(minLength: 0)
+                if process.result != nil || process.irritation != nil {
+                    HStack(spacing: 7) {
+                        if let result = process.result {
+                            Text(result.displayName).fontWeight(.semibold)
+                                .foregroundStyle(result == .bbs ? ShaveTheme.forestInk(scheme) : Color.primary)
+                                .help(result.fullDescription)
+                        }
+                        if let feel = process.irritation {
+                            Text(feel.displayName)
+                                .foregroundStyle(ShaveTheme.readableInk(ShaveTheme.irritationColor(feel), scheme: scheme))
+                        }
+                    }
+                    .font(.system(size: 13, weight: .medium))
+                    .padding(.horizontal, 10).padding(.vertical, 4)
+                    .background(resultTint.opacity(0.11), in: Capsule())
+                    .fixedSize()
+                    .accessibilityElement(children: .combine)
+                }
             }
-
-            if !details.isEmpty {
-                LazyVGrid(columns: Array(repeating: GridItem(.flexible(minimum: 0), spacing: 6), count: 2), spacing: 6) {
-                    ForEach(details) { detail in
-                        preparationTile(detail)
+            if !process.passes.isEmpty {
+                FlowLayout(spacing: 10, lineSpacing: 8) {
+                    ForEach(Array(process.passes.enumerated()), id: \.offset) { index, step in
+                        HStack(spacing: 8) {
+                            Image(systemName: passIcon(step.pass))
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundStyle(ShaveTheme.readableInk(ShaveTheme.accent, scheme: scheme))
+                                .frame(width: 24, height: 24)
+                                .background(ShaveTheme.accentSoft, in: Circle())
+                                .accessibilityHidden(true)
+                            Text(step.pass.displayName)
+                            if !step.setting.isEmpty {
+                                Text(L10n.t("\(step.setting) 档", "Setting \(step.setting)"))
+                                    .foregroundStyle(.secondary)
+                            }
+                            if index + 1 < process.passes.count {
+                                Image(systemName: "chevron.right")
+                                    .font(.system(size: 11, weight: .medium))
+                                    .foregroundStyle(.tertiary)
+                                    .padding(.leading, 5)
+                            }
+                        }
+                        .font(.system(size: 14.5, weight: .medium))
+                        .accessibilityElement(children: .combine)
                     }
                 }
-            } else if !hasSummary {
+            }
+            if !details.isEmpty {
+                Divider()
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 13) {
+                        ForEach(details) { detail in
+                            if detail.id != details.first?.id { Divider().frame(height: 20) }
+                            HStack(spacing: 7) {
+                                Image(systemName: detail.icon).accessibilityHidden(true)
+                                Text(detail.title)
+                                Text(detail.value).foregroundStyle(.primary).fontWeight(.medium)
+                            }
+                            .font(.system(size: 13.5))
+                            .foregroundStyle(.secondary)
+                            .fixedSize()
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .accessibilityElement(children: .combine)
+                        }
+                    }
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 110), spacing: 10)], spacing: 10) {
+                        ForEach(details) { detail in
+                            HStack(spacing: 8) {
+                                Image(systemName: detail.icon).frame(width: 17).accessibilityHidden(true)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(detail.title).font(.system(size: 12))
+                                    Text(detail.value).font(.system(size: 13, weight: .medium))
+                                        .foregroundStyle(.primary)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                }
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .foregroundStyle(.secondary)
+                            .accessibilityElement(children: .combine)
+                        }
+                    }
+                }
+            } else if process.passes.isEmpty && process.result == nil && process.irritation == nil {
                 Text(L10n.t("本篇未记录剃须流程", "No shave process recorded"))
-                    .font(.system(size: 13))
-                    .foregroundStyle(.secondary)
+                    .font(.system(size: 13)).foregroundStyle(.secondary)
             }
         }
     }
 
-    private var summary: some View {
-        FlowLayout(spacing: 5, lineSpacing: 5) {
-            ForEach(Array(process.passes.enumerated()), id: \.offset) { _, step in
-                let setting = step.setting.isEmpty ? "" : L10n.t("\(step.setting) 档", "Setting \(step.setting)")
-                summaryPill(title: step.pass.displayName, detail: setting)
-            }
-            if process.result != nil || process.irritation != nil {
-                summaryPill(title: process.result?.displayName ?? "", detail: process.irritation?.displayName ?? "",
-                            highlight: process.result == .bbs, help: process.result?.fullDescription)
-            }
-        }
-        .padding(.bottom, 7)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .overlay(alignment: .bottom) {
-            Rectangle().fill(ShaveTheme.cardBorder(scheme)).frame(height: 1)
-        }
+    private var resultTint: Color {
+        if let level = process.irritation { return ShaveTheme.irritationColor(level) }
+        return process.result == .bbs ? ShaveTheme.forest : .secondary
     }
 
-    private func summaryPill(title: String, detail: String, highlight: Bool = false, help: String? = nil) -> some View {
-        HStack(spacing: 4) {
-            if !title.isEmpty {
-                Text(title)
-                    .fontWeight(.semibold)
-                    .fixedSize(horizontal: true, vertical: false)
-            }
-            if !detail.isEmpty {
-                Text(detail)
-                    .foregroundStyle(title.isEmpty ? .primary : .secondary)
-                    .frame(maxWidth: 104)
-            }
+    private func passIcon(_ pass: ShavePassType) -> String {
+        switch pass {
+        case .wtg: return "arrow.down"
+        case .xtg: return "arrow.right"
+        case .atg: return "arrow.up"
+        case .pickup: return "plus"
         }
-        .font(.system(size: 12))
-        .lineLimit(1)
-        .fixedSize(horizontal: true, vertical: false)
-        .padding(.horizontal, 7)
-        .padding(.vertical, 4)
-        .background(highlight ? ShaveTheme.forest.opacity(scheme == .dark ? 0.23 : 0.12)
-                              : Color.clear, in: Capsule())
-        .accessibilityElement(children: .combine)
-        .help([help ?? title, detail].filter { !$0.isEmpty }.joined(separator: " · "))
-    }
-
-    private func preparationTile(_ detail: Preparation) -> some View {
-        HStack(spacing: 7) {
-            Image(systemName: detail.icon)
-                .font(.system(size: 12, weight: .medium))
-                .foregroundStyle(.secondary)
-                .frame(width: 15)
-                .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 0) {
-                Text(detail.title)
-                    .font(.system(size: 10.5, weight: .medium))
-                    .foregroundStyle(.secondary)
-                Text(detail.value)
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(detail.value == L10n.t("否", "No") ? .secondary : .primary)
-                    .lineLimit(2)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.horizontal, 7)
-        .padding(.vertical, 4)
-        .frame(minHeight: 42)
-        .background(ShaveTheme.subtleSurface(scheme), in: RoundedRectangle(cornerRadius: 8))
-        .accessibilityElement(children: .combine)
-        .help("\(detail.title) · \(detail.value)")
     }
 
     private func localizedFlag(_ value: String) -> String {

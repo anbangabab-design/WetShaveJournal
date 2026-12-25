@@ -909,7 +909,7 @@ struct EntryEditorSheet: View {
 
         guard store.aiConfig.isReady else {
             naturalStatusIsError = true
-            naturalStatusMessage = L10n.t("请先在「外观与设置 → AI 识别接口」中启用并填写 API Key", "Please enable and configure your AI API key in Settings first.")
+            naturalStatusMessage = L10n.t("请先在「设置 → AI 识别接口」中启用并填写 API Key", "Please enable and configure your AI API key in Settings first.")
             return
         }
 

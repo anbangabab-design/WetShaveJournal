@@ -97,7 +97,7 @@ struct AIHealthCheckSheet: View {
                         VStack(alignment: .leading, spacing: 3) {
                             Text(L10n.t("尚未启用 AI 识别接口", "AI Recognition API is Not Enabled"))
                                 .font(.system(size: 14, weight: .semibold))
-                            Text(L10n.t("请前往「外观与设置 → AI 识别接口」选择 DeepSeek 或其他 OpenAI 兼容服务、填写 API Key 并开启开关。", "Go to Settings → AI Recognition API, enter your API key, and enable it."))
+                            Text(L10n.t("请前往「设置 → AI 识别接口」选择 DeepSeek 或其他 OpenAI 兼容服务、填写 API Key 并开启开关。", "Go to Settings → AI Recognition API, enter your API key, and enable it."))
                                 .font(.system(size: 12.5))
                                 .foregroundStyle(.secondary)
                         }

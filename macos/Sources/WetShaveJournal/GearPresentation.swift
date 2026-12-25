@@ -49,6 +49,32 @@ extension GearCatalogSnapshot {
 }
 
 enum GearCardText {
+    static func hasBrand(_ brand: String) -> Bool {
+        let value = brand.trimmingCharacters(in: .whitespacesAndNewlines)
+        return !value.isEmpty && value != "品牌未注明" && value != "无品牌"
+    }
+
+    /// Use only the short, recorded attributes appropriate for each journal tile.
+    static func journalSpecs(category: GearCategory, gear: GearOverride) -> [String] {
+        var tags = GearSpecFormatter.specTags(category: category, override: gear, includeSampleTag: true, onCard: true)
+        let fields: [GearProductField]
+        switch category {
+        case .soap: fields = [.scentFamilies, .soapFormula]
+        case .afterShave: fields = [.scentFamilies, .afterShaveType]
+        case .bowl: fields = [.bowlType]
+        case .preShave: fields = [.preShaveTexture]
+        default: return tags
+        }
+        for field in fields {
+            let values = gear.productAttributes?[field.rawValue]
+            let fallback = field == .bowlType ? gear.material.map { [$0] } : nil
+            if let value = field.normalized(values ?? fallback ?? []).first {
+                tags.append(field.display(value))
+            }
+        }
+        return tags
+    }
+
     /// Keep a complete model such as “Mongoose II” intact, omitting the redundant brand line.
     static func brandLabel(brand: String, model: String) -> String? {
         let label = L10n.brandDisplay(brand).trimmingCharacters(in: .whitespacesAndNewlines)
